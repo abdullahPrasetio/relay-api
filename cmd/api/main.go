@@ -128,6 +128,9 @@ func main() {
 
 	keyUC := usecase.NewKeyUseCase(dbrepo.NewDeviceKeyRepository(db), workspaceRepo)
 
+	mockRepo := dbrepo.NewMockRepository(db)
+	mockUC := usecase.NewMockUseCase(workspaceRepo, mockRepo)
+
 	startTime := time.Now()
 	userHandler := handler.NewUserHandler(userUC, val)
 	authHandler := handler.NewAuthHandler(authUC, val)
@@ -137,6 +140,7 @@ func main() {
 	monitorHandler := handler.NewMonitorHandler(monitorUC)
 	commentHandler := handler.NewCommentHandler(commentUC)
 	keyHandler := handler.NewKeyHandler(keyUC)
+	mockHandler := handler.NewMockHandler(mockUC)
 	healthHandler := handler.NewHealthHandler(sqlDB, startTime, version)
 
 	app := fiber.New(fiber.Config{
@@ -174,7 +178,7 @@ func main() {
 		CaptureBodies: cfg.Log.HTTPBodies,
 	}))
 
-	route.Setup(app, userHandler, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, cfg.App.Env)
+	route.Setup(app, userHandler, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, mockHandler, authCfg, cfg.App.Env)
 
 	go func() {
 		addr := ":" + cfg.App.Port

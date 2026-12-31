@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -26,6 +27,11 @@ func RateLimiter() fiber.Handler {
 	return limiter.New(limiter.Config{
 		Max:        100,
 		Expiration: 1 * time.Minute,
+		// The public mock route has its own, higher limit: other servers call
+		// it in bursts and the workspace id in the path scopes it.
+		Next: func(c *fiber.Ctx) bool {
+			return strings.HasPrefix(strings.ToLower(c.Path()), "/mock/")
+		},
 		KeyGenerator: func(c *fiber.Ctx) string {
 			return c.IP()
 		},

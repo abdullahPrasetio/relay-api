@@ -19,6 +19,7 @@ func Setup(
 	commentHandler *handler.CommentHandler,
 	keyHandler *handler.KeyHandler,
 	healthHandler *handler.HealthHandler,
+	mockHandler *handler.MockHandler,
 	authCfg *auth.Config,
 	appEnv string,
 ) {
@@ -36,6 +37,7 @@ func Setup(
 	RegisterCommentRoutes(v1, commentHandler, authCfg)
 
 	RegisterKeyRoutes(v1, keyHandler, authCfg)
+	RegisterMockRoutes(app, v1, mockHandler, authCfg)
 	// ---------------------------------------------------------------------
 }
 

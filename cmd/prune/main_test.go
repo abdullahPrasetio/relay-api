@@ -27,6 +27,16 @@ func (f *fakeOpsStore) PruneOps(_ context.Context, _ time.Time) (int64, error) {
 	return f.removed, f.err
 }
 
+func (f *fakeOpsStore) CountMockLogsBefore(_ context.Context, _ time.Time) (int64, error) {
+	f.countCalls++
+	return f.count, f.err
+}
+
+func (f *fakeOpsStore) PruneMockLogs(_ context.Context, _ time.Time) (int64, error) {
+	f.pruneCalls++
+	return f.removed, f.err
+}
+
 func TestPruneDryRunDeletesNothing(t *testing.T) {
 	store := &fakeOpsStore{count: 7}
 	var out bytes.Buffer
@@ -90,5 +100,33 @@ func TestCutoffForIsUTC(t *testing.T) {
 
 	if zero := cutoffFor(0, now); !zero.Equal(now.UTC()) {
 		t.Fatalf("cutoffFor(0) = %s, want %s", zero, now.UTC())
+	}
+}
+
+func TestPruneMockLogsDryRun(t *testing.T) {
+	store := &fakeOpsStore{count: 4}
+	var out bytes.Buffer
+
+	cutoff := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
+	if err := pruneMockLogs(context.Background(), store, cutoff, true, &out); err != nil {
+		t.Fatalf("pruneMockLogs dry-run: %v", err)
+	}
+	if store.pruneCalls != 0 {
+		t.Fatalf("dry-run called PruneMockLogs %d times, want 0", store.pruneCalls)
+	}
+	if !strings.Contains(out.String(), "4 mock_request_logs rows") {
+		t.Fatalf("output %q does not report the candidate count", out.String())
+	}
+}
+
+func TestPruneMockLogsReportsRemoved(t *testing.T) {
+	store := &fakeOpsStore{removed: 2}
+	var out bytes.Buffer
+
+	if err := pruneMockLogs(context.Background(), store, time.Now().UTC(), false, &out); err != nil {
+		t.Fatalf("pruneMockLogs: %v", err)
+	}
+	if !strings.Contains(out.String(), "removed 2 mock_request_logs rows") {
+		t.Fatalf("output %q does not report the removed count", out.String())
 	}
 }
