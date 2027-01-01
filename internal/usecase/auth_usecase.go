@@ -360,8 +360,17 @@ func (u *authUseCase) grace(ctx context.Context, oldHash string, now time.Time) 
 		return nil, fmt.Errorf("touch session: %w", err)
 	}
 
+	// With JWT_ACCESS_TTL below the grace window the stored access token may have
+	// expired already; replace it so a retry never receives a dead token.
+	access := envelope.AccessToken
+	if _, err := auth.Verify(access, u.jwtCfg); err != nil {
+		if access, err = auth.Sign(user.ID.String(), nil, u.jwtCfg); err != nil {
+			return nil, fmt.Errorf("sign access token: %w", err)
+		}
+	}
+
 	return &AuthTokens{
-		AccessToken:  envelope.AccessToken,
+		AccessToken:  access,
 		RefreshToken: envelope.RefreshToken,
 		User:         user,
 	}, nil

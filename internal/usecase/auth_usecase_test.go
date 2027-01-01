@@ -345,6 +345,41 @@ func TestRefreshRotationAndGraceReplay(t *testing.T) {
 	assert.NotEqual(t, rotated.RefreshToken, next.RefreshToken)
 }
 
+func TestGraceReplayReplacesExpiredAccessToken(t *testing.T) {
+	uc, _, _, clock, user := newAuthHarness(t)
+	first := login(t, uc, "device")
+
+	// Rotate with a token that is already expired, as with an access TTL shorter
+	// than the grace window.
+	uc.jwtCfg.Expiry = -time.Minute
+	rotated, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	_, err = auth.Verify(rotated.AccessToken, uc.jwtCfg)
+	require.Error(t, err)
+	uc.jwtCfg.Expiry = 15 * time.Minute
+
+	clock.Advance(30 * time.Second)
+	replayed, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	assert.Equal(t, rotated.RefreshToken, replayed.RefreshToken, "a replay must not rotate again")
+	claims, err := auth.Verify(replayed.AccessToken, uc.jwtCfg)
+	require.NoError(t, err)
+	assert.Equal(t, user.ID.String(), claims.Subject)
+}
+
+func TestRefreshSlidesSessionExpiry(t *testing.T) {
+	uc, _, _, clock, _ := newAuthHarness(t)
+	tokens := login(t, uc, "device")
+
+	// 80 days in total, far beyond one 30-day lifetime, without a new login.
+	for range 4 {
+		clock.Advance(20 * 24 * time.Hour)
+		next, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: tokens.RefreshToken})
+		require.NoError(t, err)
+		tokens = next
+	}
+}
+
 func TestRefreshReuseAfterGraceRevokesSession(t *testing.T) {
 	uc, _, sessions, clock, _ := newAuthHarness(t)
 	first := login(t, uc, "device")
