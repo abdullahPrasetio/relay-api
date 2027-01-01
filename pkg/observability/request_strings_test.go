@@ -1,6 +1,7 @@
 package observability
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,11 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
 // These tests guard against keeping strings read from *fiber.Ctx after the
@@ -112,6 +118,50 @@ func TestMetricsKeepMethodLabelsAcrossConcurrentRequests(t *testing.T) {
 	want := map[string]int{}
 	for _, method := range testMethods {
 		want[method] = testWorkers * testPerWorker / len(testMethods)
+	}
+	require.Equal(t, want, got)
+}
+
+func TestOTelSpansKeepRequestStringsUntilExport(t *testing.T) {
+	previous := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(previous) })
+
+	// The recorder holds ended spans the way the batch exporter does.
+	recorder := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	t.Cleanup(func() { _ = tp.Shutdown(context.Background()) })
+	provider := &otelProvider{tracer: tp.Tracer("test"), shutdown: tp.Shutdown}
+
+	app := fiber.New(fiber.Config{DisableStartupMessage: true})
+	app.Use(provider.HTTPMiddleware())
+	app.All("/spans", ok)
+
+	traceID := func(worker, i int) string { return fmt.Sprintf("%032x", 1+worker*testPerWorker+i) }
+	type span struct{ method, state string }
+	want := map[string]span{}
+	for worker := range testWorkers {
+		for i := range testPerWorker {
+			want[traceID(worker, i)] = span{testMethods[i%len(testMethods)], "vendor=" + traceID(worker, i)}
+		}
+	}
+
+	hammer(t, app, "/spans", func(req *http.Request, worker, i int) {
+		id := traceID(worker, i)
+		req.Header.Set("traceparent", "00-"+id+"-00000000000000ff-01")
+		req.Header.Set("tracestate", "vendor="+id)
+	})
+
+	got := map[string]span{}
+	for _, ended := range recorder.Ended() {
+		sc := ended.SpanContext()
+		entry := span{state: sc.TraceState().String()}
+		for _, kv := range ended.Attributes() {
+			if kv.Key == semconv.HTTPRequestMethodKey {
+				entry.method = kv.Value.AsString()
+			}
+		}
+		got[sc.TraceID().String()] = entry
 	}
 	require.Equal(t, want, got)
 }

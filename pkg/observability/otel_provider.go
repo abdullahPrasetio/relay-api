@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/redis/go-redis/extra/redisotel/v9"
@@ -106,7 +107,8 @@ func (p *otelProvider) HTTPMiddleware() fiber.Handler {
 		err := c.Next()
 
 		span.SetAttributes(
-			semconv.HTTPRequestMethodKey.String(c.Method()),
+			// The span outlives the request buffer Method points into.
+			semconv.HTTPRequestMethodKey.String(strings.Clone(c.Method())),
 			semconv.HTTPRouteKey.String(c.Route().Path),
 			semconv.HTTPResponseStatusCode(c.Response().StatusCode()),
 		)
