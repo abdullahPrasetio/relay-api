@@ -24,11 +24,12 @@ import (
 )
 
 // Auth TTL defaults (plan D5/§4): short access token, long idle refresh token
-// and a 120s grace window so a lost refresh response does not log the user out.
+// and a 10 minute grace window so a lost refresh response does not log the user
+// out, even when the laptop slept right after sending the request.
 const (
 	DefaultAccessTTL    = 15 * time.Minute
 	DefaultRefreshTTL   = 30 * 24 * time.Hour
-	DefaultRefreshGrace = 120 * time.Second
+	DefaultRefreshGrace = 10 * time.Minute
 )
 
 var authTracer = otel.Tracer("auth-usecase")

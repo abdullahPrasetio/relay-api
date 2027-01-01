@@ -367,6 +367,26 @@ func TestGraceReplayReplacesExpiredAccessToken(t *testing.T) {
 	assert.Equal(t, user.ID.String(), claims.Subject)
 }
 
+func TestDefaultGraceSurvivesALongOutage(t *testing.T) {
+	harness, users, sessions, clock, _ := newAuthHarness(t)
+	uc := NewAuthUseCase(users, harness.userUC, sessions, harness.invites, harness.jwtCfg, AuthOptions{}).(*authUseCase)
+	uc.now = clock.Now
+
+	first := login(t, uc, "laptop")
+	rotated, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+
+	// The response was lost and the laptop slept for almost ten minutes.
+	clock.Advance(10*time.Minute - time.Second)
+	replayed, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	assert.Equal(t, rotated.RefreshToken, replayed.RefreshToken)
+
+	clock.Advance(time.Second)
+	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+}
+
 func TestRefreshSlidesSessionExpiry(t *testing.T) {
 	uc, _, _, clock, _ := newAuthHarness(t)
 	tokens := login(t, uc, "device")

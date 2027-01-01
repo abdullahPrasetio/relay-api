@@ -60,7 +60,7 @@ type HealthConfig struct {
 //   - RefreshTTL  idle lifetime of a refresh token, slid on every rotation
 //     (JWT_REFRESH_TTL, default 720h = 30 days)
 //   - RefreshGrace window in which the previous refresh token still returns
-//     the pair produced by the rotation (JWT_REFRESH_GRACE, default 120s)
+//     the pair produced by the rotation (JWT_REFRESH_GRACE, default 10m)
 //
 // The legacy Expiry field is kept for other services that only mint access
 // tokens; the auth usecase uses AccessTTL.
@@ -282,7 +282,7 @@ func Load() (*Config, error) {
 	v.SetDefault("jwt.expiry", "24h")
 	v.SetDefault("jwt.access_ttl", "15m")
 	v.SetDefault("jwt.refresh_ttl", "720h")
-	v.SetDefault("jwt.refresh_grace", "120s")
+	v.SetDefault("jwt.refresh_grace", "10m")
 	v.SetDefault("observability.provider", "otel")
 	v.SetDefault("observability.tracing_enabled", false)
 	v.SetDefault("health.probe_timeout", "2s")

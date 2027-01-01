@@ -36,3 +36,15 @@ func TestRegistrationModeDefaultsToInvite(t *testing.T) {
 	_, err = load(t)
 	assert.ErrorContains(t, err, "REGISTRATION_MODE")
 }
+
+func TestRefreshGraceDefaultAndOverride(t *testing.T) {
+	t.Setenv("JWT_REFRESH_GRACE", "") // an empty value falls back to the default
+	cfg, err := load(t)
+	require.NoError(t, err)
+	assert.Equal(t, "10m", cfg.JWT.RefreshGrace)
+
+	t.Setenv("JWT_REFRESH_GRACE", "45s")
+	cfg, err = load(t)
+	require.NoError(t, err)
+	assert.Equal(t, "45s", cfg.JWT.RefreshGrace)
+}
