@@ -318,6 +318,42 @@ func TestMockUpdateAppliesPartialFields(t *testing.T) {
 	require.Equal(t, "/x", updated.Path)
 }
 
+func TestMockUpdateChecksDelayAgainstStoredRange(t *testing.T) {
+	cases := []struct {
+		name      string
+		storedMax int
+		input     UpdateMockInput
+		wantDelay int
+		wantMax   int
+		wantErr   bool
+	}{
+		{name: "above stored max", storedMax: 100, input: UpdateMockInput{DelayMS: intPtr(500)}, wantErr: true},
+		{name: "equal to stored max", storedMax: 100, input: UpdateMockInput{DelayMS: intPtr(100)}, wantDelay: 100, wantMax: 100},
+		{name: "no stored range", storedMax: 0, input: UpdateMockInput{DelayMS: intPtr(500)}, wantDelay: 500},
+		{name: "both raised", storedMax: 100, input: UpdateMockInput{DelayMS: intPtr(500), DelayMaxMS: intPtr(900)}, wantDelay: 500, wantMax: 900},
+		{name: "range turned off", storedMax: 100, input: UpdateMockInput{DelayMS: intPtr(500), DelayMaxMS: intPtr(0)}, wantDelay: 500},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := &entity.MockEndpoint{
+				ID: uuid.New(), WorkspaceID: "ws_1", Name: "GET /x", Method: "GET", Path: "/x",
+				StatusCode: 200, Enabled: true, DelayMS: 10, DelayMaxMS: tc.storedMax,
+			}
+			uc, editor, _ := newMockUseCase(t, &fakeMockStore{mocks: []*entity.MockEndpoint{existing}}, nil)
+
+			updated, err := uc.Update(context.Background(), editor, existing.ID, tc.input)
+			if tc.wantErr {
+				require.ErrorIs(t, err, ErrValidation)
+				require.Contains(t, err.Error(), "delayMaxMs (100)")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantDelay, updated.DelayMS)
+			require.Equal(t, tc.wantMax, updated.DelayMaxMS)
+		})
+	}
+}
+
 func TestMockDeleteRequiresEditor(t *testing.T) {
 	existing := &entity.MockEndpoint{ID: uuid.New(), WorkspaceID: "ws_1", Method: "GET", Path: "/x"}
 	store := &fakeMockStore{mocks: []*entity.MockEndpoint{existing}}

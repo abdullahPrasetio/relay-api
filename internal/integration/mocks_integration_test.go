@@ -252,6 +252,12 @@ func TestMockChaosAndFileResponses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 25, endpoint.DelayMaxMS)
 
+	// A delay above the stored range is the caller's mistake, not a constraint
+	// failure from Postgres.
+	tooLong := 500
+	_, err = mocks.Update(ctx, h.editor, endpoint.ID, usecase.UpdateMockInput{DelayMS: &tooLong})
+	require.ErrorIs(t, err, usecase.ErrValidation)
+
 	stored, err := mocks.List(ctx, h.viewer, h.workspaceID)
 	require.NoError(t, err)
 	require.Len(t, stored, 1)

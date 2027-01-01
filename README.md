@@ -204,7 +204,8 @@ PATCH /api/v1/mocks/<mockId>
 ```
 
 - `delayMaxMs` (>= `delayMs`, or `0` for off) turns the delay into a uniform
-  random range, so a caller's timeout handling actually gets exercised.
+  random range, so a caller's timeout handling actually gets exercised. Raising
+  `delayMs` alone above the stored `delayMaxMs` is a `422`; send both.
 - `errorRate` (0-100) answers that share of requests with `errorStatusCode`
   (400-599, default 500), body `{"error":"Simulated error","injected":true}`
   and header `X-Relay-Mock-Error: true`. File responses are replaced too.

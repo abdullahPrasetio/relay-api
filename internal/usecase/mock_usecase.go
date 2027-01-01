@@ -339,6 +339,8 @@ func (u *mockUseCase) Update(ctx context.Context, userID uuid.UUID, mockID uuid.
 			return nil, err
 		}
 		mock.DelayMaxMS = delayMax
+	} else if input.DelayMS != nil && mock.DelayMaxMS != 0 && mock.DelayMS > mock.DelayMaxMS {
+		return nil, fmt.Errorf("%w: delayMs exceeds the mock's delayMaxMs (%d); send delayMaxMs too, or 0 to turn the range off", ErrValidation, mock.DelayMaxMS)
 	}
 	if input.ErrorRate != nil {
 		errorRate, err := normalizeMockErrorRate(input.ErrorRate)
