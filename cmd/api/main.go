@@ -73,7 +73,7 @@ func main() {
 			log.Fatal().Msg("DB_AUTO_MIGRATE is not allowed in production; run ./cmd/migrate instead")
 		}
 		log.Warn().Msg("DB_AUTO_MIGRATE is enabled: development only, use ./cmd/migrate for real schema changes")
-		if err := db.AutoMigrate(&entity.User{}, &entity.Session{}); err != nil {
+		if err := db.AutoMigrate(&entity.User{}, &entity.Session{}, &entity.LegacyRefreshToken{}); err != nil {
 			log.Fatal().Err(err).Msg("auto-migrate failed")
 		}
 	}

@@ -247,6 +247,22 @@ func TestAuthFlowIntegration(t *testing.T) {
 	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: fresh.RefreshToken})
 	assert.ErrorIs(t, err, ErrInvalidRefresh)
 
+	// any older token, not just the previous one, ends the session
+	stolen, err := authUC.Login(ctx, &LoginRequest{
+		Email: "integration@example.com", Password: "password123", DeviceLabel: "tablet",
+	})
+	require.NoError(t, err)
+	newest := stolen
+	for range 3 {
+		clock.Advance(15 * time.Minute)
+		newest, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: newest.RefreshToken})
+		require.NoError(t, err)
+	}
+	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: stolen.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: newest.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+
 	// /me still resolves the user from the access subject.
 	me, err := authUC.Me(ctx, claims.Subject)
 	require.NoError(t, err)

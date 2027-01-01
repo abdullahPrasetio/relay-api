@@ -3,6 +3,7 @@ package usecase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -77,8 +78,9 @@ func (r *fakeUserRepo) ExistsByEmail(ctx context.Context, email string) (bool, e
 }
 
 type fakeSessionRepo struct {
-	mu   sync.Mutex
-	byID map[uuid.UUID]*entity.Session
+	mu     sync.Mutex
+	byID   map[uuid.UUID]*entity.Session
+	legacy map[string]uuid.UUID
 }
 
 func newFakeSessionRepo() *fakeSessionRepo {
@@ -120,6 +122,16 @@ func (r *fakeSessionRepo) FindByPrevHash(_ context.Context, hash string) (*entit
 		}
 	}
 	return nil, gorm.ErrRecordNotFound
+}
+
+func (r *fakeSessionRepo) FindLegacyTokenSession(_ context.Context, hash string) (uuid.UUID, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id, ok := r.legacy[hash]
+	if !ok {
+		return uuid.Nil, gorm.ErrRecordNotFound
+	}
+	return id, nil
 }
 
 func (r *fakeSessionRepo) FindByID(_ context.Context, id uuid.UUID) (*entity.Session, error) {
@@ -420,6 +432,88 @@ func TestRefreshReuseAfterGraceRevokesSession(t *testing.T) {
 	}
 
 	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: rotated.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+}
+
+func TestRefreshReuseOfAnyOlderTokenRevokesSession(t *testing.T) {
+	const rotations = 6
+	for reused := range rotations {
+		t.Run(fmt.Sprintf("generation %d", reused), func(t *testing.T) {
+			uc, _, sessions, clock, _ := newAuthHarness(t)
+			other := login(t, uc, "other device")
+			history := []string{login(t, uc, "stolen device").RefreshToken}
+			for range rotations {
+				clock.Advance(15 * time.Minute)
+				next, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: history[len(history)-1]})
+				require.NoError(t, err)
+				history = append(history, next.RefreshToken)
+			}
+			clock.Advance(15 * time.Minute)
+
+			_, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: history[reused]})
+			assert.ErrorIs(t, err, ErrInvalidRefresh)
+			_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: history[rotations]})
+			assert.ErrorIs(t, err, ErrInvalidRefresh, "the newest token must die with its family")
+
+			_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: other.RefreshToken})
+			assert.NoError(t, err, "other sessions of the user must survive")
+			assert.Len(t, sessions.byID, 2)
+		})
+	}
+}
+
+func TestRefreshReuseOfLegacyTokenRevokesSession(t *testing.T) {
+	uc, _, sessions, clock, user := newAuthHarness(t)
+	now := clock.Now()
+	session := &entity.Session{
+		ID: uuid.New(), UserID: user.ID, RefreshHash: hashToken("legacy"),
+		ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now,
+	}
+	require.NoError(t, sessions.Create(context.Background(), session))
+	sessions.legacy = map[string]uuid.UUID{hashToken("legacy"): session.ID}
+
+	// A session from before the upgrade keeps working...
+	first, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: "legacy"})
+	require.NoError(t, err)
+	second, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+
+	// ...and its old token is still recognised two rotations later.
+	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: "legacy"})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: second.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+}
+
+func TestForgedRefreshTokenCannotRevokeSession(t *testing.T) {
+	uc, _, sessions, _, _ := newAuthHarness(t)
+	tokens := login(t, uc, "device")
+	sessionID, ok := refreshTokenSession(uc.refreshKey, tokens.RefreshToken)
+	require.True(t, ok)
+	require.Contains(t, sessions.byID, sessionID)
+
+	// Knowing a session id (it is the device id) is not enough to end it.
+	forged, err := newRefreshToken(deriveRefreshKey("another secret"), sessionID)
+	require.NoError(t, err)
+	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: forged})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+	require.NoError(t, uc.Logout(context.Background(), forged))
+
+	_, err = uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: tokens.RefreshToken})
+	assert.NoError(t, err)
+}
+
+func TestLogoutWithOlderTokenRevokesSession(t *testing.T) {
+	uc, _, _, _, _ := newAuthHarness(t)
+	first := login(t, uc, "device")
+	current := first
+	for range 3 {
+		next, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: current.RefreshToken})
+		require.NoError(t, err)
+		current = next
+	}
+	require.NoError(t, uc.Logout(context.Background(), first.RefreshToken))
+	_, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: current.RefreshToken})
 	assert.ErrorIs(t, err, ErrInvalidRefresh)
 }
 

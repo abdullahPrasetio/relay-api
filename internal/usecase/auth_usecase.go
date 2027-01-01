@@ -2,9 +2,7 @@ package usecase
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -69,7 +68,7 @@ type RefreshRequest struct {
 }
 
 // AuthTokens is the pair returned by login/refresh. AccessToken is a short
-// HS256 JWT; RefreshToken is an opaque 256-bit random string.
+// HS256 JWT; RefreshToken is opaque to clients (see refresh_token.go).
 type AuthTokens struct {
 	AccessToken  string       `json:"accessToken"`
 	RefreshToken string       `json:"refreshToken"`
@@ -121,6 +120,8 @@ type authUseCase struct {
 	jwtCfg    *auth.Config
 	opts      AuthOptions
 	cipherKey []byte
+	// refreshKey authenticates the session id inside refresh tokens.
+	refreshKey []byte
 
 	now func() time.Time
 }
@@ -146,14 +147,15 @@ func NewAuthUseCase(
 		jwtCfg.Expiry = opts.AccessTTL
 	}
 	return &authUseCase{
-		users:     users,
-		userUC:    userUC,
-		sessions:  sessions,
-		invites:   invites,
-		jwtCfg:    jwtCfg,
-		opts:      opts,
-		cipherKey: auth.DeriveKey(jwtCfg.Secret),
-		now:       time.Now,
+		users:      users,
+		userUC:     userUC,
+		sessions:   sessions,
+		invites:    invites,
+		jwtCfg:     jwtCfg,
+		opts:       opts,
+		cipherKey:  auth.DeriveKey(jwtCfg.Secret),
+		refreshKey: deriveRefreshKey(jwtCfg.Secret),
+		now:        time.Now,
 	}
 }
 
@@ -262,9 +264,9 @@ func (u *authUseCase) Refresh(ctx context.Context, req *RefreshRequest) (*AuthTo
 	session, err := u.sessions.FindByRefreshHash(ctx, hash)
 	switch {
 	case err == nil:
-		return u.rotate(ctx, session, hash, req.DeviceLabel, now)
+		return u.rotate(ctx, session, req.RefreshToken, req.DeviceLabel, now)
 	case errors.Is(err, gorm.ErrRecordNotFound):
-		return u.grace(ctx, hash, now)
+		return u.grace(ctx, req.RefreshToken, now)
 	default:
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -275,7 +277,7 @@ func (u *authUseCase) Refresh(ctx context.Context, req *RefreshRequest) (*AuthTo
 // rotate issues a fresh pair and atomically swaps the session's token hash.
 // Losing the compare-and-swap means a concurrent refresh won: fall back to the
 // grace path and return the pair that request produced.
-func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, oldHash, deviceLabel string, now time.Time) (*AuthTokens, error) {
+func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, token, deviceLabel string, now time.Time) (*AuthTokens, error) {
 	if !session.Active(now) {
 		return nil, ErrInvalidRefresh
 	}
@@ -289,7 +291,7 @@ func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, oldHa
 		return nil, fmt.Errorf("find session user: %w", err)
 	}
 
-	tokens, err := u.newTokens(user)
+	tokens, err := u.newTokens(user, session.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -302,7 +304,7 @@ func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, oldHa
 	rotated, err := u.sessions.Rotate(
 		ctx,
 		session.ID,
-		oldHash,
+		hashToken(token),
 		hashToken(tokens.RefreshToken),
 		sealed,
 		now.Add(u.opts.GracePeriod),
@@ -314,18 +316,23 @@ func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, oldHa
 		return nil, fmt.Errorf("rotate session: %w", err)
 	}
 	if !rotated {
-		return u.grace(ctx, oldHash, now)
+		return u.grace(ctx, token, now)
 	}
 	return tokens, nil
 }
 
 // grace returns the pair produced by the last rotation when the presented
 // token is that session's previous token and the grace window is still open.
-// Presenting it after the window is reuse: the whole session is revoked.
-func (u *authUseCase) grace(ctx context.Context, oldHash string, now time.Time) (*AuthTokens, error) {
-	session, err := u.sessions.FindByPrevHash(ctx, oldHash)
+// Presenting it after the window, or presenting any older token of the session,
+// is reuse: the whole session is revoked. An older token is reuse even while the
+// window is open, because its replacement has already been used.
+func (u *authUseCase) grace(ctx context.Context, token string, now time.Time) (*AuthTokens, error) {
+	session, err := u.sessions.FindByPrevHash(ctx, hashToken(token))
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if err := u.revokeFamily(ctx, token); err != nil {
+				return nil, err
+			}
 			return nil, ErrInvalidRefresh
 		}
 		return nil, fmt.Errorf("find session by previous hash: %w", err)
@@ -377,6 +384,26 @@ func (u *authUseCase) grace(ctx context.Context, oldHash string, now time.Time) 
 	}, nil
 }
 
+// revokeFamily revokes the session a superseded token was issued for. Tokens
+// this server never issued are ignored.
+func (u *authUseCase) revokeFamily(ctx context.Context, token string) error {
+	sessionID, ok := refreshTokenSession(u.refreshKey, token)
+	if !ok {
+		var err error
+		sessionID, err = u.sessions.FindLegacyTokenSession(ctx, hashToken(token))
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("find legacy token session: %w", err)
+		}
+	}
+	if err := u.sessions.RevokeByID(ctx, sessionID); err != nil {
+		return fmt.Errorf("revoke token family: %w", err)
+	}
+	return nil
+}
+
 func (u *authUseCase) Logout(ctx context.Context, refreshToken string) error {
 	ctx, span := authTracer.Start(ctx, "Logout")
 	defer span.End()
@@ -393,11 +420,11 @@ func (u *authUseCase) Logout(ctx context.Context, refreshToken string) error {
 			span.SetStatus(codes.Error, err.Error())
 			return fmt.Errorf("find session: %w", err)
 		}
-		// The token may be the rotated-away one; revoke its session as well.
+		// The token may be a rotated-away one; revoke its session as well.
 		session, err = u.sessions.FindByPrevHash(ctx, hash)
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil // idempotent logout
+				return u.revokeFamily(ctx, refreshToken) // unknown tokens are a no-op
 			}
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -492,13 +519,15 @@ func (u *authUseCase) Me(ctx context.Context, userID string) (*entity.User, erro
 }
 
 func (u *authUseCase) issueSession(ctx context.Context, user *entity.User, deviceLabel string) (*AuthTokens, error) {
-	tokens, err := u.newTokens(user)
+	sessionID := uuid.New()
+	tokens, err := u.newTokens(user, sessionID)
 	if err != nil {
 		return nil, err
 	}
 
 	now := u.now().UTC()
 	session := &entity.Session{
+		ID:          sessionID,
 		UserID:      user.ID,
 		DeviceLabel: deviceLabel,
 		RefreshHash: hashToken(tokens.RefreshToken),
@@ -512,12 +541,12 @@ func (u *authUseCase) issueSession(ctx context.Context, user *entity.User, devic
 	return tokens, nil
 }
 
-func (u *authUseCase) newTokens(user *entity.User) (*AuthTokens, error) {
+func (u *authUseCase) newTokens(user *entity.User, sessionID uuid.UUID) (*AuthTokens, error) {
 	access, err := auth.Sign(user.ID.String(), nil, u.jwtCfg)
 	if err != nil {
 		return nil, fmt.Errorf("sign access token: %w", err)
 	}
-	refresh, err := newOpaqueToken()
+	refresh, err := newRefreshToken(u.refreshKey, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -556,14 +585,6 @@ func (u *authUseCase) openTokens(sealed []byte) (*tokenEnvelope, error) {
 		return nil, errors.New("incomplete replacement envelope")
 	}
 	return &envelope, nil
-}
-
-func newOpaqueToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", fmt.Errorf("generate refresh token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
 func hashToken(token string) string {

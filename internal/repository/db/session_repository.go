@@ -48,6 +48,18 @@ func (r *sessionRepository) findByHash(ctx context.Context, column, hash string)
 	return &session, nil
 }
 
+func (r *sessionRepository) FindLegacyTokenSession(ctx context.Context, tokenHash string) (uuid.UUID, error) {
+	var token entity.LegacyRefreshToken
+	result := r.db.WithContext(ctx).First(&token, "token_hash = ?", tokenHash)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return uuid.Nil, gorm.ErrRecordNotFound
+	}
+	if result.Error != nil {
+		return uuid.Nil, fmt.Errorf("find legacy refresh token: %w", result.Error)
+	}
+	return token.SessionID, nil
+}
+
 func (r *sessionRepository) FindByID(ctx context.Context, id uuid.UUID) (*entity.Session, error) {
 	var session entity.Session
 	result := r.db.WithContext(ctx).First(&session, "id = ?", id)

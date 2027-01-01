@@ -43,3 +43,12 @@ func (s *Session) Active(now time.Time) bool {
 }
 
 func (Session) TableName() string { return "sessions" }
+
+// LegacyRefreshToken maps a refresh token issued before tokens carried their
+// session id to its session. Rows are only written by migration 000013.
+type LegacyRefreshToken struct {
+	TokenHash string    `gorm:"type:text;primaryKey"`
+	SessionID uuid.UUID `gorm:"type:uuid;not null;index"`
+}
+
+func (LegacyRefreshToken) TableName() string { return "legacy_refresh_tokens" }
