@@ -1,6 +1,8 @@
 package entity
 
 import (
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -96,16 +98,40 @@ func TestRenderMockTemplate(t *testing.T) {
 		Headers: map[string]string{"x-token": "t-1"},
 		Body:    []byte(`{"id":7,"tags":["a","b"]}`),
 	}
-	got := RenderMockTemplate(
+	got, err := RenderMockTemplate(
 		"{{request.query.tenant}}|{{request.header.x-token}}|{{request.body.id}}|{{request.body.tags.1}}|{{request.method}}|{{request.path}}|{{request.query.missing}}|{{request.unknown.x}}",
 		req,
 	)
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
 	want := "acme|t-1|7|b|POST|/orders/7||"
 	if got != want {
 		t.Fatalf("rendered %q, want %q", got, want)
 	}
 
-	if plain := RenderMockTemplate("no placeholders", req); plain != "no placeholders" {
-		t.Fatalf("plain body changed: %q", plain)
+	if plain, err := RenderMockTemplate("no placeholders", req); err != nil || plain != "no placeholders" {
+		t.Fatalf("plain body changed: %q, %v", plain, err)
+	}
+}
+
+func TestRenderMockTemplateCapsOutput(t *testing.T) {
+	const placeholder = "{{request.query.v}}"
+	req := MockRequest{Query: map[string]string{"v": strings.Repeat("x", 1024)}}
+	fits := strings.Repeat(placeholder, MaxMockResponseBytes/1024)
+
+	got, err := RenderMockTemplate(fits, req)
+	if err != nil || len(got) != MaxMockResponseBytes {
+		t.Fatalf("output at the cap: %d bytes, %v", len(got), err)
+	}
+	for name, template := range map[string]string{
+		"literal after":      fits + "y",
+		"literal before":     "y" + fits,
+		"placeholder after":  fits + placeholder,
+		"far past the limit": strings.Repeat(placeholder, 50_000),
+	} {
+		if got, err := RenderMockTemplate(template, req); !errors.Is(err, ErrMockResponseTooLarge) || got != "" {
+			t.Errorf("%s: %d bytes, %v, want ErrMockResponseTooLarge", name, len(got), err)
+		}
 	}
 }

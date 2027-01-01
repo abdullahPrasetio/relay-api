@@ -667,7 +667,8 @@ func (u *mockUseCase) Resolve(ctx context.Context, workspaceID string, req entit
 
 	status := mock.StatusCode
 	headers := cloneMockHeaders(mock.ResponseHeaders)
-	body := []byte(entity.RenderMockTemplate(mock.ResponseBody, req))
+	template := mock.ResponseBody
+	var file []byte
 	response := &entity.MockResponse{
 		Matched:    true,
 		EndpointID: mock.ID,
@@ -684,7 +685,7 @@ func (u *mockUseCase) Resolve(ctx context.Context, workspaceID string, req entit
 			if err != nil {
 				return nil, fmt.Errorf("decode mock file: %w", err)
 			}
-			body = decoded
+			file = decoded
 			response.FileName = scenario.FileName
 			if !hasHeaderKey(headers, "Content-Type") {
 				contentType := mime.TypeByExtension(strings.ToLower(path.Ext(scenario.FileName)))
@@ -694,8 +695,20 @@ func (u *mockUseCase) Resolve(ctx context.Context, workspaceID string, req entit
 				headers["Content-Type"] = contentType
 			}
 		} else {
-			body = []byte(entity.RenderMockTemplate(scenario.ResponseBody, req))
+			template = scenario.ResponseBody
 		}
+	}
+
+	body := file
+	if response.FileName == "" {
+		rendered, err := entity.RenderMockTemplate(template, req)
+		if errors.Is(err, entity.ErrMockResponseTooLarge) {
+			return oversizedMockResponse(response), nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		body = []byte(rendered)
 	}
 
 	// #nosec G404 -- fault-injection dice roll, not security-sensitive.
@@ -719,6 +732,18 @@ func (u *mockUseCase) Resolve(ctx context.Context, workspaceID string, req entit
 	response.Headers = headers
 	response.Body = body
 	return response, nil
+}
+
+// oversizedMockResponse replaces a response whose placeholders expanded past the
+// cap. Templates are stored under that cap, so only the request's own values
+// can push one over it: hence 413, with a code that tells it from a mocked 413.
+func oversizedMockResponse(response *entity.MockResponse) *entity.MockResponse {
+	response.StatusCode = 413
+	response.Headers = map[string]string{"Content-Type": "application/json"}
+	response.Body = fmt.Appendf(nil,
+		`{"status":false,"code":"MOCK_RESPONSE_TOO_LARGE","message":"rendered mock response exceeds %d bytes"}`,
+		entity.MaxMockResponseBytes)
+	return response
 }
 
 // mockDelay returns the fixed delay, or a uniform random value when the

@@ -3,6 +3,8 @@ package usecase
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -608,6 +610,58 @@ func TestMockDelayRange(t *testing.T) {
 	got, err := uc.Resolve(context.Background(), "ws_1", entity.MockRequest{Method: "GET", Path: "/slow"})
 	require.NoError(t, err)
 	require.Equal(t, 20, got.DelayMS)
+}
+
+func TestMockResolveCapsRenderedResponse(t *testing.T) {
+	// The tester's case: a 90 KB template and a 10 KB body rendered to 50 MB.
+	template := strings.Repeat("{{request.body.a}}", 5000)
+	request := entity.MockRequest{
+		Method: "POST", Path: "/amp", Body: []byte(`{"a":"` + strings.Repeat("x", 10_000) + `"}`),
+	}
+	small := entity.MockScenario{
+		ID: uuid.New(), Name: "small", StatusCode: 202, ResponseBody: "ok",
+		Conditions: []entity.MockCondition{
+			{Source: entity.MockSourceQuery, Key: "small", Operator: entity.MockOpExists},
+		},
+	}
+	large := entity.MockScenario{
+		ID: uuid.New(), Name: "large", StatusCode: 200, ResponseBody: template, IsDefault: true,
+	}
+
+	for name, scenarios := range map[string][]entity.MockScenario{
+		"endpoint body": nil,
+		"scenario body": {small, large},
+	} {
+		t.Run(name, func(t *testing.T) {
+			endpoint := &entity.MockEndpoint{
+				ID: uuid.New(), WorkspaceID: "ws_1", Method: "POST", Path: "/amp", StatusCode: 200,
+				ResponseHeaders: map[string]string{"Content-Encoding": "identity"},
+				ResponseBody:    template, Enabled: true, EvaluationMode: entity.MockModeAuto,
+				Scenarios: scenarios,
+			}
+			uc, _, _ := newMockUseCase(t, &fakeMockStore{mocks: []*entity.MockEndpoint{endpoint}}, nil)
+
+			got, err := uc.Resolve(context.Background(), "ws_1", request)
+			require.NoError(t, err)
+			require.True(t, got.Matched, "the hit still belongs to the endpoint")
+			require.Equal(t, endpoint.ID, got.EndpointID)
+			require.Equal(t, 413, got.StatusCode)
+			require.Equal(t, map[string]string{"Content-Type": "application/json"}, got.Headers)
+			require.Contains(t, string(got.Body), "MOCK_RESPONSE_TOO_LARGE")
+			require.True(t, json.Valid(got.Body))
+
+			if scenarios == nil {
+				return
+			}
+			// An oversized endpoint body is irrelevant when a scenario answers.
+			withSmall := request
+			withSmall.Query = map[string]string{"small": "1"}
+			got, err = uc.Resolve(context.Background(), "ws_1", withSmall)
+			require.NoError(t, err)
+			require.Equal(t, 202, got.StatusCode)
+			require.Equal(t, "ok", string(got.Body))
+		})
+	}
 }
 
 func TestMockChaosValidation(t *testing.T) {

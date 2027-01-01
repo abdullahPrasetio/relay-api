@@ -170,7 +170,8 @@ POST /api/v1/mocks/<mockId>/scenarios
 - Bodies and headers support request placeholders: `{{request.query.name}}`,
   `{{request.header.x-token}}`, `{{request.body.items.0.id}}`,
   `{{request.method}}`, `{{request.path}}`. Missing values render as an empty
-  string.
+  string. A response that renders past 2 MiB is replaced by `413` with
+  `{"code":"MOCK_RESPONSE_TOO_LARGE", ...}`.
 - Responses carry `X-Relay-Mock-Scenario: <name>` when a scenario answered.
 - `mock_request_logs` is retained for 30 days by default; adjust with
   `go run ./cmd/prune -mock-logs-days <days>` (`-1` disables pruning).
