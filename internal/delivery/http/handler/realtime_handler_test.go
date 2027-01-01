@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -344,6 +345,87 @@ func TestStreamSendsHeartbeatComments(t *testing.T) {
 
 	lines := realtimeLines(resp.Body)
 	require.True(t, waitForLine(t, lines, func(s string) bool { return s == ": heartbeat" }, 3*time.Second))
+}
+
+// realtimeKeyedSource files subscribers under their workspace id for as long as
+// the stream is open, like realtime.Listener does.
+type realtimeKeyedSource struct {
+	mu   sync.Mutex
+	subs map[string]chan int64
+}
+
+func (s *realtimeKeyedSource) Listen(_ context.Context, workspaceID string) (<-chan int64, error) {
+	ch := make(chan int64, 1)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.subs[workspaceID] = ch
+	return ch, nil
+}
+
+func (s *realtimeKeyedSource) publish(workspaceID string, seq int64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ch, ok := s.subs[workspaceID]
+	if ok {
+		ch <- seq
+	}
+	return ok
+}
+
+// TestConcurrentStreamsReceiveTheirOwnWorkspaceEvents guards against keeping a
+// workspace id that points into a buffer Fiber reuses for the next request,
+// which left subscribers filed under another workspace and lost their events.
+func TestConcurrentStreamsReceiveTheirOwnWorkspaceEvents(t *testing.T) {
+	const streams = 24
+	member := uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	source := &realtimeKeyedSource{subs: make(map[string]chan int64)}
+	h := handler.NewRealtimeHandler(memberWorkspaces(member), source, &realtimeFakePresence{},
+		handler.WithHeartbeatInterval(50*time.Millisecond))
+	cfg := realtimeAuthConfig()
+
+	client, cleanup := startRealtimeServer(t, newRealtimeTestApp(h, cfg))
+	defer cleanup()
+
+	workspaceID := func(i int) string { return fmt.Sprintf("ws_%02d", i) }
+	reqs := make([]*http.Request, streams)
+	for i := range reqs {
+		reqs[i] = realtimeStreamRequest(t, cfg, member)
+		reqs[i].URL.Path = "/api/v1/workspaces/" + workspaceID(i) + "/stream"
+	}
+
+	resps := make([]*http.Response, streams)
+	errs := make([]error, streams)
+	var wg sync.WaitGroup
+	for i := range reqs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			resps[i], errs[i] = client.Do(reqs[i]) //nolint:bodyclose // closed below
+		}()
+	}
+	wg.Wait()
+	for _, resp := range resps {
+		if resp != nil {
+			defer resp.Body.Close() //nolint:errcheck
+		}
+	}
+	for i := range reqs {
+		require.NoError(t, errs[i])
+		require.Equal(t, fiber.StatusOK, resps[i].StatusCode)
+	}
+
+	var lost []string
+	for i := range reqs {
+		if !source.publish(workspaceID(i), int64(100+i)) {
+			lost = append(lost, workspaceID(i))
+		}
+	}
+	require.Empty(t, lost, "workspaces without a subscriber")
+	for i, resp := range resps {
+		want := fmt.Sprintf("id: %d", 100+i)
+		require.True(t, waitForLine(t, realtimeLines(resp.Body), func(s string) bool { return s == want }, 3*time.Second),
+			"stream %s did not receive its event", workspaceID(i))
+	}
 }
 
 // ---- helpers -------------------------------------------------------------

@@ -105,7 +105,9 @@ func (h *RealtimeHandler) authorize(c *fiber.Ctx) (uuid.UUID, string, error) {
 	if !ok {
 		return uuid.Nil, "", errRealtimeUnauthorized
 	}
-	workspaceID := strings.TrimSpace(c.Params("id"))
+	// Params points into a buffer Fiber reuses once the handler returns, but the
+	// listener keeps the id for as long as the stream is open, so copy it.
+	workspaceID := strings.Clone(strings.TrimSpace(c.Params("id")))
 	if workspaceID == "" {
 		return uuid.Nil, "", usecase.ErrNotFound
 	}

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"strings"
 
 	"github.com/gofiber/fiber/v2"
 	"go.elastic.co/apm/v2"
@@ -58,7 +59,9 @@ func TraceContext(c *fiber.Ctx) context.Context {
 // Used by otelProvider to extract/inject W3C TraceContext headers.
 type fiberHeaderCarrier struct{ c *fiber.Ctx }
 
-func (h *fiberHeaderCarrier) Get(key string) string { return h.c.Get(key) }
+// Get copies the value: spans keep the tracestate until they are exported,
+// after Fiber has reused the request buffer.
+func (h *fiberHeaderCarrier) Get(key string) string { return strings.Clone(h.c.Get(key)) }
 func (h *fiberHeaderCarrier) Set(key, val string)   { h.c.Set(key, val) }
 func (h *fiberHeaderCarrier) Keys() []string {
 	var keys []string

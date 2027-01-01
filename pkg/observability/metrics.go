@@ -2,6 +2,7 @@ package observability
 
 import (
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -44,7 +45,8 @@ func MetricsMiddleware() fiber.Handler {
 		err := c.Next()
 
 		route := c.Route().Path
-		method := c.Method()
+		// Prometheus keeps label values; Method points into a buffer Fiber reuses.
+		method := strings.Clone(c.Method())
 		status := strconv.Itoa(c.Response().StatusCode())
 
 		httpRequestsTotal.WithLabelValues(route, method, status).Inc()
