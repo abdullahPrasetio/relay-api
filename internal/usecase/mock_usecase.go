@@ -224,8 +224,8 @@ func (u *mockUseCase) createValidated(ctx context.Context, userID uuid.UUID, wor
 	if input.ResponseBody != nil {
 		body = *input.ResponseBody
 	}
-	if len(body) > maxMockBodyBytes {
-		return nil, fmt.Errorf("%w: responseBody exceeds %d bytes", ErrValidation, maxMockBodyBytes)
+	if err := validateMockBody(body); err != nil {
+		return nil, err
 	}
 	status, err := normalizeMockStatus(input.StatusCode)
 	if err != nil {
@@ -314,8 +314,8 @@ func (u *mockUseCase) Update(ctx context.Context, userID uuid.UUID, mockID uuid.
 		mock.ResponseHeaders = headers
 	}
 	if input.ResponseBody != nil {
-		if len(*input.ResponseBody) > maxMockBodyBytes {
-			return nil, fmt.Errorf("%w: responseBody exceeds %d bytes", ErrValidation, maxMockBodyBytes)
+		if err := validateMockBody(*input.ResponseBody); err != nil {
+			return nil, err
 		}
 		mock.ResponseBody = *input.ResponseBody
 	}
@@ -545,8 +545,8 @@ func (u *mockUseCase) UpdateScenario(ctx context.Context, userID uuid.UUID, scen
 
 	if input.Name != nil {
 		name := strings.TrimSpace(*input.Name)
-		if name == "" || len(name) > 120 {
-			return nil, fmt.Errorf("%w: scenario name must be 1-120 characters", ErrValidation)
+		if name == "" || len(name) > 120 || hasNUL(name) {
+			return nil, fmt.Errorf("%w: scenario name must be 1-120 characters without NUL", ErrValidation)
 		}
 		scenario.Name = name
 	}
@@ -565,8 +565,8 @@ func (u *mockUseCase) UpdateScenario(ctx context.Context, userID uuid.UUID, scen
 		scenario.ResponseHeaders = headers
 	}
 	if input.ResponseBody != nil {
-		if len(*input.ResponseBody) > maxMockBodyBytes {
-			return nil, fmt.Errorf("%w: responseBody exceeds %d bytes", ErrValidation, maxMockBodyBytes)
+		if err := validateMockBody(*input.ResponseBody); err != nil {
+			return nil, err
 		}
 		scenario.ResponseBody = *input.ResponseBody
 	}
@@ -803,8 +803,8 @@ func (u *mockUseCase) authorize(ctx context.Context, userID uuid.UUID, workspace
 
 func buildScenario(input CreateScenarioInput, mockID uuid.UUID, existing []entity.MockScenario) (*entity.MockScenario, error) {
 	name := strings.TrimSpace(input.Name)
-	if name == "" || len(name) > 120 {
-		return nil, fmt.Errorf("%w: scenario name must be 1-120 characters", ErrValidation)
+	if name == "" || len(name) > 120 || hasNUL(name) {
+		return nil, fmt.Errorf("%w: scenario name must be 1-120 characters without NUL", ErrValidation)
 	}
 	status, err := normalizeMockStatus(input.StatusCode)
 	if err != nil {
@@ -818,8 +818,8 @@ func buildScenario(input CreateScenarioInput, mockID uuid.UUID, existing []entit
 	if input.ResponseBody != nil {
 		body = *input.ResponseBody
 	}
-	if len(body) > maxMockBodyBytes {
-		return nil, fmt.Errorf("%w: responseBody exceeds %d bytes", ErrValidation, maxMockBodyBytes)
+	if err := validateMockBody(body); err != nil {
+		return nil, err
 	}
 	conditions, err := normalizeMockConditions(input.Conditions)
 	if err != nil {
@@ -883,6 +883,9 @@ func normalizeMockConditions(raw []entity.MockCondition) ([]entity.MockCondition
 		if len(value) > maxMockHeaderSize {
 			return nil, fmt.Errorf("%w: condition value is too long", ErrValidation)
 		}
+		if hasNUL(key) || hasNUL(value) {
+			return nil, fmt.Errorf("%w: condition contains a NUL character", ErrValidation)
+		}
 		if operator == entity.MockOpRegex {
 			if _, err := regexp.Compile(value); err != nil {
 				return nil, fmt.Errorf("%w: condition regex %q does not compile", ErrValidation, value)
@@ -896,6 +899,22 @@ func normalizeMockConditions(raw []entity.MockCondition) ([]entity.MockCondition
 		})
 	}
 	return out, nil
+}
+
+// hasNUL reports a character Postgres cannot store in TEXT or JSONB; letting it
+// through turns the caller's mistake into a 500.
+func hasNUL(value string) bool {
+	return strings.ContainsRune(value, 0)
+}
+
+func validateMockBody(body string) error {
+	if len(body) > maxMockBodyBytes {
+		return fmt.Errorf("%w: responseBody exceeds %d bytes", ErrValidation, maxMockBodyBytes)
+	}
+	if hasNUL(body) {
+		return fmt.Errorf("%w: responseBody contains a NUL character; use a file response for binary data", ErrValidation)
+	}
+	return nil
 }
 
 func normalizeMockMethod(raw string) (string, error) {
@@ -921,8 +940,8 @@ func normalizeMockPathInput(raw string) (string, error) {
 		if len(segment) > 128 {
 			return "", fmt.Errorf("%w: path segment exceeds 128 characters", ErrValidation)
 		}
-		if strings.ContainsAny(segment, " \t\r\n?#") {
-			return "", fmt.Errorf("%w: path segments cannot contain spaces, ? or #", ErrValidation)
+		if strings.ContainsAny(segment, " \t\r\n?#\x00") {
+			return "", fmt.Errorf("%w: path segments cannot contain spaces, NUL, ? or #", ErrValidation)
 		}
 	}
 	return path, nil
@@ -935,6 +954,9 @@ func normalizeMockName(raw, method, path string) (string, error) {
 	}
 	if len(name) > 120 {
 		return "", fmt.Errorf("%w: name exceeds 120 characters", ErrValidation)
+	}
+	if hasNUL(name) {
+		return "", fmt.Errorf("%w: name contains a NUL character", ErrValidation)
 	}
 	return name, nil
 }
@@ -977,8 +999,8 @@ func normalizeMockHeaders(raw map[string]string) (map[string]string, error) {
 		if reservedMockHeaders[strings.ToLower(name)] {
 			return nil, fmt.Errorf("%w: header %q is set by the server", ErrValidation, key)
 		}
-		if strings.ContainsAny(value, "\r\n") {
-			return nil, fmt.Errorf("%w: header %q contains a line break", ErrValidation, key)
+		if strings.ContainsAny(value, "\r\n\x00") {
+			return nil, fmt.Errorf("%w: header %q contains a line break or NUL", ErrValidation, key)
 		}
 		if len(value) > maxMockHeaderSize {
 			return nil, fmt.Errorf("%w: header %q value is too long", ErrValidation, key)
@@ -1068,7 +1090,7 @@ func normalizeScenarioResponse(kind, fileName, fileBase64 string) (string, strin
 	if name == "" {
 		return "", "", "", fmt.Errorf("%w: fileName is required for a file response", ErrValidation)
 	}
-	if len(name) > 200 || strings.ContainsAny(name, "/\\\r\n") || name == "." || name == ".." {
+	if len(name) > 200 || strings.ContainsAny(name, "/\\\r\n\x00") || name == "." || name == ".." {
 		return "", "", "", fmt.Errorf("%w: fileName must be a plain file name", ErrValidation)
 	}
 	encoded := strings.TrimSpace(fileBase64)

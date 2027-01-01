@@ -318,6 +318,46 @@ func TestMockUpdateAppliesPartialFields(t *testing.T) {
 	require.Equal(t, "/x", updated.Path)
 }
 
+func TestMockRejectsNUL(t *testing.T) {
+	const nul = "a\x00b"
+	text, plain := nul, "ok"
+	ctx := context.Background()
+	store := &fakeMockStore{}
+	uc, editor, _ := newMockUseCase(t, store, nil)
+	mock, err := uc.Create(ctx, editor, "ws_1", CreateMockInput{Method: "GET", Path: "/ok"})
+	require.NoError(t, err)
+	scenario, err := uc.CreateScenario(ctx, editor, mock.ID, CreateScenarioInput{Name: "ok", ResponseBody: &plain})
+	require.NoError(t, err)
+
+	for name, input := range map[string]CreateMockInput{
+		"name":   {Method: "GET", Path: "/x", Name: nul},
+		"path":   {Method: "GET", Path: "/" + nul},
+		"body":   {Method: "GET", Path: "/x", ResponseBody: &text},
+		"header": {Method: "GET", Path: "/x", ResponseHeaders: map[string]string{"X-Test": nul}},
+	} {
+		_, err := uc.Create(ctx, editor, "ws_1", input)
+		require.ErrorIs(t, err, ErrValidation, "create mock %s", name)
+	}
+	for name, input := range map[string]CreateScenarioInput{
+		"name": {Name: nul},
+		"body": {Name: "x", ResponseBody: &text},
+		"file": {Name: "x", ResponseType: entity.MockResponseFile, FileName: nul, FileBase64: "aGk="},
+		"condition": {Name: "x", Conditions: []entity.MockCondition{
+			{Source: entity.MockSourceQuery, Key: "k", Operator: entity.MockOpEquals, Value: nul},
+		}},
+	} {
+		_, err := uc.CreateScenario(ctx, editor, mock.ID, input)
+		require.ErrorIs(t, err, ErrValidation, "create scenario %s", name)
+	}
+
+	_, err = uc.Update(ctx, editor, mock.ID, UpdateMockInput{ResponseBody: &text})
+	require.ErrorIs(t, err, ErrValidation)
+	_, err = uc.UpdateScenario(ctx, editor, scenario.ID, UpdateScenarioInput{Name: &text})
+	require.ErrorIs(t, err, ErrValidation)
+	_, err = uc.UpdateScenario(ctx, editor, scenario.ID, UpdateScenarioInput{ResponseBody: &text})
+	require.ErrorIs(t, err, ErrValidation)
+}
+
 func TestMockUpdateChecksDelayAgainstStoredRange(t *testing.T) {
 	cases := []struct {
 		name      string
