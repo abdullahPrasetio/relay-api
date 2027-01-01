@@ -174,6 +174,7 @@ func main() {
 	app.Use(mw.RateLimiter(cfg.App.RateLimit, authCfg))
 	app.Use(mw.RequestLogger())
 	app.Use(mw.CORS(cfg.App.CORSAllowedOrigins))
+	app.Use(mw.MockCORS())
 	app.Use(obsProvider.HTTPMiddleware())
 	app.Use(observability.MetricsMiddleware())
 	// Full request/response journal → api.log (after obs so trace_id is available).
