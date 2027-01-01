@@ -216,11 +216,13 @@ func TestAuthFlowIntegration(t *testing.T) {
 	assert.NotContains(t, string(stored.ReplacementCT), rotated.RefreshToken,
 		"replacement pair must be encrypted at rest")
 
-	// old token inside grace returns the exact same pair
+	// old token inside grace returns the same refresh token and a new access token
 	clock.Advance(30 * time.Second)
 	replayed, err := authUC.Refresh(ctx, &RefreshRequest{RefreshToken: login.RefreshToken})
 	require.NoError(t, err)
-	assert.Equal(t, rotated.AccessToken, replayed.AccessToken)
+	assert.NotEqual(t, rotated.AccessToken, replayed.AccessToken)
+	_, err = auth.Verify(replayed.AccessToken, jwtCfg)
+	require.NoError(t, err)
 	assert.Equal(t, rotated.RefreshToken, replayed.RefreshToken)
 
 	// reuse after grace: 401 + whole session revoked
@@ -245,6 +247,22 @@ func TestAuthFlowIntegration(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, authUC.Logout(ctx, fresh.RefreshToken))
 	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: fresh.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+
+	// any older token, not just the previous one, ends the session
+	stolen, err := authUC.Login(ctx, &LoginRequest{
+		Email: "integration@example.com", Password: "password123", DeviceLabel: "tablet",
+	})
+	require.NoError(t, err)
+	newest := stolen
+	for range 3 {
+		clock.Advance(15 * time.Minute)
+		newest, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: newest.RefreshToken})
+		require.NoError(t, err)
+	}
+	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: stolen.RefreshToken})
+	assert.ErrorIs(t, err, ErrInvalidRefresh)
+	_, err = authUC.Refresh(ctx, &RefreshRequest{RefreshToken: newest.RefreshToken})
 	assert.ErrorIs(t, err, ErrInvalidRefresh)
 
 	// /me still resolves the user from the access subject.

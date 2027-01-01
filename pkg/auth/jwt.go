@@ -17,6 +17,9 @@ type Config struct {
 	Issuer   string        // iss claim value
 	Audience string        // aud claim value
 	Expiry   time.Duration // token lifetime; 0 defaults to 24h
+
+	// Sessions rejects access tokens whose session was revoked. Nil skips the check.
+	Sessions *SessionGuard
 }
 
 // ErrWeakSecret is returned when the signing secret is shorter than 32 bytes.
@@ -25,18 +28,23 @@ var ErrWeakSecret = errors.New("jwt secret must be at least 32 bytes")
 // Sign creates a new HS256-signed access token for the given subject and roles.
 // The returned token carries TokenType "access" and a random JTI (for blacklisting).
 func Sign(subject string, roles []string, cfg *Config) (string, error) {
-	return signWithType(subject, roles, "access", cfg)
+	return signWithType(subject, roles, "access", "", cfg)
+}
+
+// SignSession creates an access token that stops working when the session is revoked.
+func SignSession(subject, sessionID string, cfg *Config) (string, error) {
+	return signWithType(subject, nil, "access", sessionID, cfg)
 }
 
 // SignRefresh creates a refresh token for subject using cfg.
 // Refresh tokens are explicitly typed "refresh" and are rejected by Middleware —
 // they must only be presented to the /refresh endpoint, which verifies them directly.
 func SignRefresh(subject string, cfg *Config) (string, error) {
-	return signWithType(subject, nil, "refresh", cfg)
+	return signWithType(subject, nil, "refresh", "", cfg)
 }
 
-// signWithType is the internal signing helper shared by Sign and SignRefresh.
-func signWithType(subject string, roles []string, tokenType string, cfg *Config) (string, error) {
+// signWithType is the internal signing helper shared by the Sign functions.
+func signWithType(subject string, roles []string, tokenType, sessionID string, cfg *Config) (string, error) {
 	if len(cfg.Secret) < 32 {
 		return "", ErrWeakSecret
 	}
@@ -57,6 +65,7 @@ func signWithType(subject string, roles []string, tokenType string, cfg *Config)
 		},
 		Roles:     roles,
 		TokenType: tokenType,
+		SessionID: sessionID,
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, c)
 	signed, err := token.SignedString([]byte(cfg.Secret))

@@ -14,7 +14,9 @@ end-to-end encrypted workspace secrets.
 - **PostgreSQL** via GORM, with embedded versioned SQL migrations
   ([golang-migrate](https://github.com/golang-migrate/migrate))
 - **Auth**: HS256 access JWTs plus rotating opaque refresh tokens (per-device
-  sessions); passwords hashed with bcrypt
+  sessions); passwords hashed with bcrypt. Revoking a device or signing out ends
+  its access tokens and open streams within about 10 seconds, and reusing any
+  superseded refresh token revokes that session
 - **Observability**: zerolog structured logs, Prometheus metrics, optional
   OpenTelemetry or Elastic APM
 - Docker Compose for local Postgres
@@ -52,9 +54,9 @@ See `.env.example` for the common defaults; add `JWT_SECRET` yourself.
 | `DB_SSL_MODE` | production | `disable` locally, `require` in production |
 | `JWT_SECRET` | yes | At least 32 bytes; token signing fails below that |
 | `APP_ENV`, `APP_PORT` | no | Default `development`, `8080`; `/metrics` is 404 in `production` |
-| `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL`, `JWT_REFRESH_GRACE` | no | Defaults `15m`, `720h`, `120s` |
+| `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL`, `JWT_REFRESH_GRACE` | no | Defaults `15m`, `720h`, `10m`. The refresh TTL restarts on every refresh, so only a device unused for that long has to sign in again. During the grace window the previous refresh token still returns the current one with a new access token, so a lost response does not sign anyone out; a longer window also delays stolen-token detection |
 | `REGISTRATION_MODE` | no | Default `invite`: creating an account needs a workspace invite. `open` lets anyone register |
-| `RATE_LIMIT_PER_MINUTE` | no | Default `100`; counted per signed-in user, otherwise per client IP |
+| `RATE_LIMIT_PER_MINUTE` | no | Default `100`; counted per signed-in user, otherwise per client IP. `/auth/refresh` has its own count per client IP |
 | `RATE_LIMIT_AUTH_PER_MINUTE` | no | Default `10`; login and registration attempts per client IP |
 | `TRUSTED_PROXIES` | behind a proxy | Comma-separated IPs/CIDRs of your reverse proxy. Without it every visitor shares the proxy's IP quota, and `X-Forwarded-*` is ignored |
 | `REDIS_URL` | optional | Parsed by config; no Redis-backed feature is wired yet |

@@ -73,7 +73,7 @@ func main() {
 			log.Fatal().Msg("DB_AUTO_MIGRATE is not allowed in production; run ./cmd/migrate instead")
 		}
 		log.Warn().Msg("DB_AUTO_MIGRATE is enabled: development only, use ./cmd/migrate for real schema changes")
-		if err := db.AutoMigrate(&entity.User{}, &entity.Session{}); err != nil {
+		if err := db.AutoMigrate(&entity.User{}, &entity.Session{}, &entity.LegacyRefreshToken{}); err != nil {
 			log.Fatal().Err(err).Msg("auto-migrate failed")
 		}
 	}
@@ -94,7 +94,9 @@ func main() {
 			Msg("JWT_SECRET is shorter than 32 bytes: token signing will fail")
 	}
 	inviteRepo := dbrepo.NewInviteRepository(db)
-	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), inviteRepo, authCfg, usecase.AuthOptions{
+	sessionRepo := dbrepo.NewSessionRepository(db)
+	authCfg.Sessions = auth.NewSessionGuard(usecase.ActiveSessionLookup(sessionRepo), auth.DefaultSessionCacheTTL)
+	authUC := usecase.NewAuthUseCase(userRepo, userUC, sessionRepo, inviteRepo, authCfg, usecase.AuthOptions{
 		AccessTTL:   accessTTL,
 		RefreshTTL:  durationOr(cfg.JWT.RefreshTTL, usecase.DefaultRefreshTTL),
 		GracePeriod: durationOr(cfg.JWT.RefreshGrace, usecase.DefaultRefreshGrace),

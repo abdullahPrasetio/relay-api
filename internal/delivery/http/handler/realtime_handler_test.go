@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -529,4 +530,93 @@ func waitForLine(t *testing.T, lines <-chan string, want func(string) bool, time
 			return false
 		}
 	}
+}
+
+func TestStreamEndsWhenAccessTokenExpires(t *testing.T) {
+	member := uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	source := newRealtimeFakeSource()
+	// The default heartbeat is 25s, so only the token expiry can end this stream.
+	h := handler.NewRealtimeHandler(memberWorkspaces(member), source, &realtimeFakePresence{})
+	cfg := realtimeAuthConfig()
+	cfg.Expiry = 2 * time.Second
+
+	client, cleanup := startRealtimeServer(t, newRealtimeTestApp(h, cfg))
+	defer cleanup()
+
+	resp, err := client.Do(realtimeStreamRequest(t, cfg, member))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, resp.Body)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream outlived its access token")
+	}
+	select {
+	case <-source.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("subscription was not released")
+	}
+}
+
+func TestStreamEndsWhenSessionIsRevoked(t *testing.T) {
+	member := uuid.MustParse("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
+	source := newRealtimeFakeSource()
+	// The default heartbeat is 25s, so only the revocation can end this stream.
+	h := handler.NewRealtimeHandler(memberWorkspaces(member), source, &realtimeFakePresence{})
+	var revoked atomic.Bool
+	var lookups atomic.Int32
+	cfg := realtimeAuthConfig()
+	cfg.Sessions = auth.NewSessionGuard(func(context.Context, string) (bool, error) {
+		lookups.Add(1)
+		return !revoked.Load(), nil
+	}, 100*time.Millisecond)
+
+	client, cleanup := startRealtimeServer(t, newRealtimeTestApp(h, cfg))
+	defer cleanup()
+
+	token, err := auth.SignSession(member.String(), "session-1", cfg)
+	require.NoError(t, err)
+	req := realtimeStreamRequest(t, cfg, member)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, resp.Body)
+		ended <- err
+	}()
+	select {
+	case <-ended:
+		t.Fatal("stream ended while its session was active")
+	case <-time.After(400 * time.Millisecond):
+	}
+
+	revoked.Store(true)
+	select {
+	case err := <-ended:
+		require.NoError(t, err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream outlived its revoked session")
+	}
+	select {
+	case <-source.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("subscription was not released")
+	}
+
+	// Nothing keeps polling the session after the stream is gone.
+	after := lookups.Load()
+	time.Sleep(300 * time.Millisecond)
+	require.Equal(t, after, lookups.Load())
 }

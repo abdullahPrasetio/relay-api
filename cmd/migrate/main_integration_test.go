@@ -120,3 +120,46 @@ func tableExists(t *testing.T, db *sql.DB, name string) bool {
 	require.NoError(t, err)
 	return n == 1
 }
+
+// 000013 snapshots the refresh tokens of existing sessions so their reuse is
+// still detected, and reverting it must not sign anyone out.
+func TestMigrateRefreshTokenFamiliesKeepsSessions(t *testing.T) {
+	dsn := os.Getenv("MIGRATE_TEST_DSN")
+	if dsn == "" {
+		t.Skip("MIGRATE_TEST_DSN not set")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+
+	m, mdb, err := newMigrator("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = m.Down()
+		_ = mdb.Close()
+	})
+	require.NoError(t, m.Migrate(12))
+
+	userID := "3f0a2e64-9c1b-4a8f-8c2e-8b1f4e6d9a01"
+	_, err = db.Exec(`INSERT INTO users (id, name, email, password) VALUES ($1, 'Alice', 'alice@example.com', 'hash')`, userID)
+	require.NoError(t, err)
+	_, err = db.Exec(`
+INSERT INTO sessions (id, user_id, refresh_hash, prev_hash, revoked_at, expires_at) VALUES
+  ('00000000-0000-4000-8000-000000000001', $1, 'fresh',   NULL,      NULL,  now() + interval '1 day'),
+  ('00000000-0000-4000-8000-000000000002', $1, 'current', 'prev',    NULL,  now() + interval '1 day'),
+  ('00000000-0000-4000-8000-000000000003', $1, 'revoked', 'oldprev', now(), now() + interval '1 day')`, userID)
+	require.NoError(t, err)
+
+	require.NoError(t, m.Migrate(13))
+	var hashes string
+	require.NoError(t, db.QueryRow(
+		`SELECT string_agg(token_hash || ':' || right(session_id::text, 1), ',' ORDER BY token_hash) FROM legacy_refresh_tokens`,
+	).Scan(&hashes))
+	require.Equal(t, "current:2,fresh:1,prev:2", hashes)
+
+	require.NoError(t, m.Migrate(12))
+	require.False(t, tableExists(t, db, "legacy_refresh_tokens"))
+	var sessions int
+	require.NoError(t, db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&sessions))
+	require.Equal(t, 3, sessions)
+}

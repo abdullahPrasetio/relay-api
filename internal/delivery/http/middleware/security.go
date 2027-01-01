@@ -29,10 +29,17 @@ func SecurityHeaders() fiber.Handler {
 // token are counted per user, so people behind one office IP or proxy do not
 // share a quota; everything else is counted per client IP. The token is verified
 // here because an unverified subject would let a caller mint fresh quotas.
+//
+// Session refreshes have their own per-IP count. They carry no valid access token
+// by nature, so they would otherwise compete with every anonymous or expired
+// request from the same office IP, and a 429 there leaves the app without a token.
 func RateLimiter(perMinute int, authCfg *auth.Config) fiber.Handler {
 	// The public mock route has its own, higher limit: other servers call it
 	// in bursts and the workspace id in the path scopes it.
 	return newLimiter(perMinute, isMockPath, func(c *fiber.Ctx) string {
+		if isRefreshPath(c) {
+			return "refresh:" + c.IP()
+		}
 		if raw, ok := strings.CutPrefix(c.Get(fiber.HeaderAuthorization), "Bearer "); ok {
 			if claims, err := auth.Verify(raw, authCfg); err == nil && claims.Subject != "" {
 				return "user:" + claims.Subject
@@ -40,6 +47,10 @@ func RateLimiter(perMinute int, authCfg *auth.Config) fiber.Handler {
 		}
 		return "ip:" + c.IP()
 	})
+}
+
+func isRefreshPath(c *fiber.Ctx) bool {
+	return strings.TrimSuffix(strings.ToLower(c.Path()), "/") == "/api/v1/auth/refresh"
 }
 
 // CredentialRateLimiter is the strict per-IP limit, per minute, for endpoints

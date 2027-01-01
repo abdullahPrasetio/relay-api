@@ -19,6 +19,10 @@ type SessionRepository interface {
 	// FindByPrevHash returns the session whose last rotated-away token matches.
 	FindByPrevHash(ctx context.Context, prevHash string) (*entity.Session, error)
 
+	// FindLegacyTokenSession returns the session of a refresh token issued before
+	// tokens carried their session id.
+	FindLegacyTokenSession(ctx context.Context, tokenHash string) (uuid.UUID, error)
+
 	FindByID(ctx context.Context, id uuid.UUID) (*entity.Session, error)
 
 	// Rotate atomically replaces oldHash with newHash for one session.
