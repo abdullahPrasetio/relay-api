@@ -39,9 +39,9 @@ type MockEndpoint struct {
 	UpdatedAt        time.Time      `json:"updatedAt"`
 }
 
-// MockRequestLog is one hit on the public mock route. Unmatched calls are
-// logged too (Matched=false, EndpointID empty) so a caller can see a typo in
-// the URL.
+// MockRequestLog is one hit on the public mock route. Only matched calls are
+// logged: a miss may name a workspace that does not exist, which the workspace
+// foreign key cannot hold.
 type MockRequestLog struct {
 	ID          int64      `json:"id"`
 	WorkspaceID string     `json:"workspaceId"`

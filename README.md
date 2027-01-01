@@ -173,8 +173,9 @@ POST /api/v1/mocks/<mockId>/scenarios
   string. A response that renders past 2 MiB is replaced by `413` with
   `{"code":"MOCK_RESPONSE_TOO_LARGE", ...}`.
 - Responses carry `X-Relay-Mock-Scenario: <name>` when a scenario answered.
-- `mock_request_logs` is retained for 30 days by default; adjust with
-  `go run ./cmd/prune -mock-logs-days <days>` (`-1` disables pruning).
+- `mock_request_logs` grows until `go run ./cmd/prune` runs; the server never
+  prunes on its own, so schedule it. Each run deletes hits older than 30 days;
+  adjust with `-mock-logs-days <days>` (`-1` disables pruning).
 
 #### Creating mocks from saved requests
 
