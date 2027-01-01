@@ -19,6 +19,7 @@ func Setup(
 	keyHandler *handler.KeyHandler,
 	healthHandler *handler.HealthHandler,
 	authCfg *auth.Config,
+	credentialLimiter fiber.Handler,
 	appEnv string,
 ) {
 	app.Get("/", welcomeHandler(appEnv))
@@ -26,7 +27,7 @@ func Setup(
 	app.Get("/metrics", prodGuard(appEnv), observability.MetricsHandler())
 
 	v1 := app.Group("/api/v1")
-	RegisterAuthRoutes(v1, authHandler, authCfg)
+	RegisterAuthRoutes(v1, authHandler, authCfg, credentialLimiter)
 	RegisterWorkspaceRoutes(v1, workspaceHandler, authCfg)
 	RegisterInviteRoutes(v1, inviteHandler, workspaceHandler, authCfg)
 	RegisterRealtimeRoutes(v1, realtimeHandler, authCfg)

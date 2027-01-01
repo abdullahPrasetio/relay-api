@@ -20,3 +20,9 @@ func TestHTTPBodiesAreNotLoggedByDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, cfg.Log.HTTPBodies)
 }
+
+func TestRateLimitsRejectNonPositiveValues(t *testing.T) {
+	t.Setenv("RATE_LIMIT_AUTH_PER_MINUTE", "0")
+	_, err := load(t)
+	assert.ErrorContains(t, err, "RATE_LIMIT_AUTH_PER_MINUTE")
+}

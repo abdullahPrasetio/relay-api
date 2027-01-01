@@ -45,6 +45,7 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 		&handler.KeyHandler{},
 		&handler.HealthHandler{},
 		&auth.Config{Secret: "test-secret-at-least-32-bytes-long!!"},
+		func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusTooManyRequests) },
 		"test",
 	)
 
@@ -77,6 +78,17 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 	for _, route := range want {
 		if !registered[route] {
 			t.Errorf("route %q is not registered", route)
+		}
+	}
+
+	// Password endpoints run behind the credential limiter (stubbed to 429).
+	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register"} {
+		res, err := app.Test(httptest.NewRequest("POST", path, nil))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		if res.StatusCode != fiber.StatusTooManyRequests {
+			t.Errorf("POST %s status = %d, want 429 from the limiter", path, res.StatusCode)
 		}
 	}
 

@@ -88,6 +88,15 @@ type AppConfig struct {
 	Port               string `mapstructure:"port"`
 	Name               string `mapstructure:"name"`
 	CORSAllowedOrigins string `mapstructure:"cors_allowed_origins"`
+
+	// TrustedProxies lists the reverse proxies (IPs/CIDRs, comma separated) whose
+	// X-Forwarded-For is believed. Empty means the socket address is the client.
+	TrustedProxies string `mapstructure:"trusted_proxies"` // TRUSTED_PROXIES
+
+	// Requests per minute: RateLimit per signed-in user or anonymous IP,
+	// RateLimitAuth per IP on login and registration.
+	RateLimit     int `mapstructure:"rate_limit"`      // RATE_LIMIT_PER_MINUTE (default 100)
+	RateLimitAuth int `mapstructure:"rate_limit_auth"` // RATE_LIMIT_AUTH_PER_MINUTE (default 10)
 }
 
 type DBConfig struct {
@@ -161,6 +170,9 @@ func Load() (*Config, error) {
 		"app.port":                               "APP_PORT",
 		"app.name":                               "APP_NAME",
 		"app.cors_allowed_origins":               "APP_CORS_ALLOWED_ORIGINS",
+		"app.trusted_proxies":                    "TRUSTED_PROXIES",
+		"app.rate_limit":                         "RATE_LIMIT_PER_MINUTE",
+		"app.rate_limit_auth":                    "RATE_LIMIT_AUTH_PER_MINUTE",
 		"db.driver":                              "DB_DRIVER",
 		"db.host":                                "DB_HOST",
 		"db.port":                                "DB_PORT",
@@ -227,6 +239,8 @@ func Load() (*Config, error) {
 	v.SetDefault("app.port", "8080")
 	v.SetDefault("app.name", "service")
 	v.SetDefault("app.cors_allowed_origins", "http://localhost:3000")
+	v.SetDefault("app.rate_limit", 100)
+	v.SetDefault("app.rate_limit_auth", 10)
 	v.SetDefault("db.driver", "postgres")
 	v.SetDefault("db.host", "localhost")
 	v.SetDefault("db.port", "5432")
@@ -275,6 +289,12 @@ func Load() (*Config, error) {
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
+	}
+
+	// The limiter treats values below 1 as "use the library default", which would
+	// silently loosen the limit.
+	if cfg.App.RateLimit < 1 || cfg.App.RateLimitAuth < 1 {
+		return nil, fmt.Errorf("RATE_LIMIT_PER_MINUTE and RATE_LIMIT_AUTH_PER_MINUTE must be at least 1")
 	}
 
 	return &cfg, nil

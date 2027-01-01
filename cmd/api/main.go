@@ -138,7 +138,12 @@ func main() {
 	keyHandler := handler.NewKeyHandler(keyUC)
 	healthHandler := handler.NewHealthHandler(sqlDB, startTime, version)
 
-	app := fiber.New(fiber.Config{
+	trustedProxies, err := mw.ParseTrustedProxies(cfg.App.TrustedProxies)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid TRUSTED_PROXIES")
+	}
+
+	app := fiber.New(mw.WithTrustedProxies(fiber.Config{
 		AppName:     cfg.App.Name,
 		BodyLimit:   4 * 1024 * 1024,
 		ReadTimeout: 10 * time.Second,
@@ -157,12 +162,13 @@ func main() {
 				"message": http.StatusText(code),
 			})
 		},
-	})
+	}, trustedProxies))
 
 	app.Use(mw.Recover())
+	app.Use(mw.ClientIP(trustedProxies))
 	app.Use(mw.RequestID())
 	app.Use(mw.SecurityHeaders())
-	app.Use(mw.RateLimiter())
+	app.Use(mw.RateLimiter(cfg.App.RateLimit, authCfg))
 	app.Use(mw.RequestLogger())
 	app.Use(mw.CORS(cfg.App.CORSAllowedOrigins))
 	app.Use(obsProvider.HTTPMiddleware())
@@ -173,7 +179,7 @@ func main() {
 		CaptureBodies: cfg.Log.HTTPBodies,
 	}))
 
-	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, cfg.App.Env)
+	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, mw.CredentialRateLimiter(cfg.App.RateLimitAuth), cfg.App.Env)
 
 	go func() {
 		addr := ":" + cfg.App.Port
