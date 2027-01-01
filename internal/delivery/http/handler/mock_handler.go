@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/utils"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/abdullahPrasetio/relay-api/internal/domain/entity"
 	"github.com/abdullahPrasetio/relay-api/internal/usecase"
@@ -19,7 +21,8 @@ import (
 // MockHandler exposes workspace mock CRUD, the hit log, and the public route
 // other servers call.
 type MockHandler struct {
-	uc usecase.MockUseCase
+	uc   usecase.MockUseCase
+	hits sync.WaitGroup // hit log writes still in flight
 }
 
 // NewMockHandler wires the mock usecase into the HTTP layer.
@@ -315,10 +318,17 @@ func (h *MockHandler) recordHit(c *fiber.Ctx, workspaceID, path string, status i
 		LatencyMS:   int(elapsed.Milliseconds()),
 		RemoteIP:    utils.CopyString(c.IP()),
 	}
+	h.hits.Add(1)
 	go func() {
+		defer h.hits.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = h.uc.RecordHit(ctx, hit)
+		if err := h.uc.RecordHit(ctx, hit); err != nil {
+			log.Warn().Err(err).
+				Str("workspace_id", hit.WorkspaceID).
+				Str("endpoint_id", hit.EndpointID.String()).
+				Msg("mock hit log write failed")
+		}
 	}()
 }
 

@@ -1,7 +1,9 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +14,8 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/stretchr/testify/require"
 
 	"github.com/abdullahPrasetio/relay-api/internal/domain/entity"
@@ -24,23 +28,21 @@ type hitRecorder struct {
 	usecase.MockUseCase
 
 	release chan struct{}
-	wg      sync.WaitGroup
+	err     error
 	mu      sync.Mutex
 	hits    []string
 }
 
 func (r *hitRecorder) Resolve(context.Context, string, entity.MockRequest) (*entity.MockResponse, error) {
-	r.wg.Add(1)
 	return &entity.MockResponse{Matched: true, EndpointID: uuid.New(), StatusCode: fiber.StatusOK}, nil
 }
 
 func (r *hitRecorder) RecordHit(_ context.Context, hit *entity.MockRequestLog) error {
-	defer r.wg.Done()
 	<-r.release
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.hits = append(r.hits, hitKey(hit.WorkspaceID, hit.Method, hit.Path))
-	return nil
+	return r.err
 }
 
 func hitKey(workspaceID, method, path string) string {
@@ -49,10 +51,10 @@ func hitKey(workspaceID, method, path string) string {
 
 // serveMocks runs the public route on a real listener: app.Test opens a new
 // connection per call, so it never reuses the request buffers.
-func serveMocks(t *testing.T, uc usecase.MockUseCase) string {
+func serveMocks(t *testing.T, handler *MockHandler) string {
 	t.Helper()
 	app := fiber.New(fiber.Config{DisableStartupMessage: true})
-	app.All("/mock/:workspaceId/*", NewMockHandler(uc).Serve)
+	app.All("/mock/:workspaceId/*", handler.Serve)
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -72,7 +74,8 @@ func TestServeRecordsHitsUnderTheirOwnWorkspace(t *testing.T) {
 	const workers, perWorker = 16, 12
 
 	recorder := &hitRecorder{release: make(chan struct{})}
-	base := serveMocks(t, recorder)
+	handler := NewMockHandler(recorder)
+	base := serveMocks(t, handler)
 
 	want := make([]string, 0, workers*perWorker)
 	for worker := range workers {
@@ -101,7 +104,7 @@ func TestServeRecordsHitsUnderTheirOwnWorkspace(t *testing.T) {
 		require.NoError(t, <-errs)
 	}
 	close(recorder.release)
-	recorder.wg.Wait()
+	handler.hits.Wait()
 
 	require.ElementsMatch(t, want, recorder.hits)
 }
@@ -132,4 +135,30 @@ func callMock(client *http.Client, method, url string) error {
 		return fmt.Errorf("%s %s: status %d", method, url, res.StatusCode)
 	}
 	return nil
+}
+
+// TestServeLogsFailedHitWrites: the caller still gets the mock, but a hit that
+// could not be stored must leave a trace for the operator.
+func TestServeLogsFailedHitWrites(t *testing.T) {
+	var out bytes.Buffer
+	previous := log.Logger
+	log.Logger = zerolog.New(zerolog.SyncWriter(&out))
+
+	recorder := &hitRecorder{release: make(chan struct{}), err: errors.New("insert failed")}
+	close(recorder.release)
+	handler := NewMockHandler(recorder)
+	app := fiber.New()
+	app.All("/mock/:workspaceId/*", handler.Serve)
+
+	req, err := http.NewRequest(http.MethodGet, "/mock/ws_a/orders", nil)
+	require.NoError(t, err)
+	res, err := app.Test(req)
+	require.NoError(t, err)
+	require.Equal(t, fiber.StatusOK, res.StatusCode)
+
+	handler.hits.Wait()
+	log.Logger = previous
+	require.Contains(t, out.String(), "insert failed")
+	require.Contains(t, out.String(), "ws_a")
+	require.NotContains(t, out.String(), "/orders", "request paths stay out of the operator log")
 }
