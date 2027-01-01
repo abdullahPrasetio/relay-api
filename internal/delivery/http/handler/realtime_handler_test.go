@@ -530,3 +530,37 @@ func waitForLine(t *testing.T, lines <-chan string, want func(string) bool, time
 		}
 	}
 }
+
+func TestStreamEndsWhenAccessTokenExpires(t *testing.T) {
+	member := uuid.MustParse("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+	source := newRealtimeFakeSource()
+	// The default heartbeat is 25s, so only the token expiry can end this stream.
+	h := handler.NewRealtimeHandler(memberWorkspaces(member), source, &realtimeFakePresence{})
+	cfg := realtimeAuthConfig()
+	cfg.Expiry = 2 * time.Second
+
+	client, cleanup := startRealtimeServer(t, newRealtimeTestApp(h, cfg))
+	defer cleanup()
+
+	resp, err := client.Do(realtimeStreamRequest(t, cfg, member))
+	require.NoError(t, err)
+	defer resp.Body.Close() //nolint:errcheck
+	require.Equal(t, fiber.StatusOK, resp.StatusCode)
+
+	ended := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(io.Discard, resp.Body)
+		ended <- err
+	}()
+	select {
+	case err := <-ended:
+		require.NoError(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream outlived its access token")
+	}
+	select {
+	case <-source.canceled:
+	case <-time.After(time.Second):
+		t.Fatal("subscription was not released")
+	}
+}

@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"strings"
 
 	"github.com/gofiber/fiber/v2"
@@ -28,6 +29,22 @@ func Middleware(cfg *Config) fiber.Handler {
 			return fiber.ErrUnauthorized
 		}
 		c.Locals(claimsKey, claims)
+		return c.Next()
+	}
+}
+
+// ExpireWithToken ends the request context when the access token expires. Use it
+// after Middleware on long-lived streams: the token is only checked when they
+// open, so without a deadline a signed-out or revoked device would keep listening.
+func ExpireWithToken() fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		if claims := GetClaims(c); claims != nil && claims.ExpiresAt != nil {
+			ctx, cancel := context.WithDeadline(c.UserContext(), claims.ExpiresAt.Time)
+			// The stream outlives this handler, so release the timer with the
+			// context instead of with a defer.
+			context.AfterFunc(ctx, cancel)
+			c.SetUserContext(ctx)
+		}
 		return c.Next()
 	}
 }
