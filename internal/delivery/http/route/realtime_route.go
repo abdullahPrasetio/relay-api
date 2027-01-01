@@ -10,7 +10,7 @@ import (
 // RegisterRealtimeRoutes mounts the SSE change stream and workspace presence.
 // Membership is checked inside every handler (viewer+), so a workspace the
 // caller cannot see is indistinguishable from a missing one. A stream closes when
-// its access token expires; clients reconnect with a refreshed one.
+// its access token expires or its session is revoked; clients reconnect with a refreshed one.
 func RegisterRealtimeRoutes(router fiber.Router, h *handler.RealtimeHandler, authCfg *auth.Config) {
 	ws := router.Group("/workspaces", auth.Middleware(authCfg))
 

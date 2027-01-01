@@ -11,7 +11,8 @@ const claimsKey = "jwt_claims"
 
 // Middleware validates the Bearer token in the Authorization header.
 // On success the verified *Claims are stored in Fiber Locals and are accessible
-// via GetClaims(c). On failure the request is rejected with 401 Unauthorized.
+// via GetClaims(c). On failure, or when the token's session was revoked, the
+// request is rejected with 401 Unauthorized.
 func Middleware(cfg *Config) fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		raw := c.Get("Authorization")
@@ -28,6 +29,19 @@ func Middleware(cfg *Config) fiber.Handler {
 		if claims.TokenType != "" && claims.TokenType != "access" {
 			return fiber.ErrUnauthorized
 		}
+		// Tokens without a session id were issued before the claim existed and
+		// expire within one access TTL of the upgrade.
+		if cfg.Sessions != nil && claims.SessionID != "" {
+			active, err := cfg.Sessions.Active(c.UserContext(), claims.SessionID)
+			if err != nil {
+				// Not a 401: a database hiccup must not look like a revoked session.
+				return fiber.ErrServiceUnavailable
+			}
+			if !active {
+				return fiber.ErrUnauthorized
+			}
+			c.Locals(guardKey, cfg.Sessions)
+		}
 		c.Locals(claimsKey, claims)
 		return c.Next()
 	}
@@ -35,7 +49,7 @@ func Middleware(cfg *Config) fiber.Handler {
 
 // ExpireWithToken ends the request context when the access token expires. Use it
 // after Middleware on long-lived streams: the token is only checked when they
-// open, so without a deadline a signed-out or revoked device would keep listening.
+// open. StreamContext covers revocation; this deadline is the backstop.
 func ExpireWithToken() fiber.Handler {
 	return func(c *fiber.Ctx) error {
 		if claims := GetClaims(c); claims != nil && claims.ExpiresAt != nil {

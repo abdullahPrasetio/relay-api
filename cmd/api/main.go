@@ -94,7 +94,9 @@ func main() {
 			Msg("JWT_SECRET is shorter than 32 bytes: token signing will fail")
 	}
 	inviteRepo := dbrepo.NewInviteRepository(db)
-	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), inviteRepo, authCfg, usecase.AuthOptions{
+	sessionRepo := dbrepo.NewSessionRepository(db)
+	authCfg.Sessions = auth.NewSessionGuard(usecase.ActiveSessionLookup(sessionRepo), auth.DefaultSessionCacheTTL)
+	authUC := usecase.NewAuthUseCase(userRepo, userUC, sessionRepo, inviteRepo, authCfg, usecase.AuthOptions{
 		AccessTTL:   accessTTL,
 		RefreshTTL:  durationOr(cfg.JWT.RefreshTTL, usecase.DefaultRefreshTTL),
 		GracePeriod: durationOr(cfg.JWT.RefreshGrace, usecase.DefaultRefreshGrace),

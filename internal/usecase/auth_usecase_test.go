@@ -304,6 +304,7 @@ func TestLoginIssuesTokensAndStoresOnlyHash(t *testing.T) {
 
 	require.Len(t, sessions.byID, 1)
 	for _, s := range sessions.byID {
+		assert.Equal(t, s.ID.String(), claims.SessionID)
 		assert.NotEqual(t, tokens.RefreshToken, s.RefreshHash, "refresh token must never be stored in plaintext")
 		assert.Equal(t, hashToken(tokens.RefreshToken), s.RefreshHash)
 		assert.Equal(t, "MacBook", s.DeviceLabel)
@@ -358,7 +359,7 @@ func TestRefreshRotationAndGraceReplay(t *testing.T) {
 }
 
 func TestGraceReplayReplacesExpiredAccessToken(t *testing.T) {
-	uc, _, _, clock, user := newAuthHarness(t)
+	uc, _, sessions, clock, user := newAuthHarness(t)
 	first := login(t, uc, "device")
 
 	// Rotate with a token that is already expired, as with an access TTL shorter
@@ -377,6 +378,10 @@ func TestGraceReplayReplacesExpiredAccessToken(t *testing.T) {
 	claims, err := auth.Verify(replayed.AccessToken, uc.jwtCfg)
 	require.NoError(t, err)
 	assert.Equal(t, user.ID.String(), claims.Subject)
+	require.Len(t, sessions.byID, 1)
+	for id := range sessions.byID {
+		assert.Equal(t, id.String(), claims.SessionID, "the replacement must stay revocable")
+	}
 }
 
 func TestDefaultGraceSurvivesALongOutage(t *testing.T) {

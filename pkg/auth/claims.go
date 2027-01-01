@@ -10,4 +10,7 @@ type Claims struct {
 	jwt.RegisteredClaims
 	Roles     []string `json:"roles,omitempty"`
 	TokenType string   `json:"token_type,omitempty"` // "access" | "refresh"
+	// SessionID is the device session an access token belongs to, so revoking the
+	// session also ends the token.
+	SessionID string `json:"sid,omitempty"`
 }

@@ -2,7 +2,6 @@ package handler
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/abdullahPrasetio/relay-api/internal/realtime"
 	"github.com/abdullahPrasetio/relay-api/internal/usecase"
+	"github.com/abdullahPrasetio/relay-api/pkg/auth"
 	"github.com/abdullahPrasetio/relay-api/pkg/response"
 )
 
@@ -149,7 +149,7 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 	// The writer runs after this handler returns, so the subscription context
 	// is cancelled from inside the writer (or when the listener closes the
 	// channel) rather than by a deferred cancel here.
-	ctx, cancel := context.WithCancel(c.UserContext())
+	ctx, cancel := auth.StreamContext(c)
 	seqs, err := h.changes.Listen(ctx, workspaceID)
 	if err != nil {
 		cancel()

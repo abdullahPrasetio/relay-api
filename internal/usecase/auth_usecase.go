@@ -372,7 +372,7 @@ func (u *authUseCase) grace(ctx context.Context, token string, now time.Time) (*
 	// expired already; replace it so a retry never receives a dead token.
 	access := envelope.AccessToken
 	if _, err := auth.Verify(access, u.jwtCfg); err != nil {
-		if access, err = auth.Sign(user.ID.String(), nil, u.jwtCfg); err != nil {
+		if access, err = auth.SignSession(user.ID.String(), session.ID.String(), u.jwtCfg); err != nil {
 			return nil, fmt.Errorf("sign access token: %w", err)
 		}
 	}
@@ -518,6 +518,25 @@ func (u *authUseCase) Me(ctx context.Context, userID string) (*entity.User, erro
 	return user, nil
 }
 
+// ActiveSessionLookup lets the auth middleware check access tokens against the
+// session they were issued for. Deleted sessions count as revoked.
+func ActiveSessionLookup(sessions domainrepo.SessionRepository) auth.SessionLookup {
+	return func(ctx context.Context, sessionID string) (bool, error) {
+		id, err := parseUUID(sessionID)
+		if err != nil {
+			return false, nil
+		}
+		session, err := sessions.FindByID(ctx, id)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("find session: %w", err)
+		}
+		return session.Active(time.Now()), nil
+	}
+}
+
 func (u *authUseCase) issueSession(ctx context.Context, user *entity.User, deviceLabel string) (*AuthTokens, error) {
 	sessionID := uuid.New()
 	tokens, err := u.newTokens(user, sessionID)
@@ -542,7 +561,7 @@ func (u *authUseCase) issueSession(ctx context.Context, user *entity.User, devic
 }
 
 func (u *authUseCase) newTokens(user *entity.User, sessionID uuid.UUID) (*AuthTokens, error) {
-	access, err := auth.Sign(user.ID.String(), nil, u.jwtCfg)
+	access, err := auth.SignSession(user.ID.String(), sessionID.String(), u.jwtCfg)
 	if err != nil {
 		return nil, fmt.Errorf("sign access token: %w", err)
 	}

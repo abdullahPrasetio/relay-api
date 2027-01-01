@@ -14,7 +14,9 @@ end-to-end encrypted workspace secrets.
 - **PostgreSQL** via GORM, with embedded versioned SQL migrations
   ([golang-migrate](https://github.com/golang-migrate/migrate))
 - **Auth**: HS256 access JWTs plus rotating opaque refresh tokens (per-device
-  sessions); passwords hashed with bcrypt
+  sessions); passwords hashed with bcrypt. Revoking a device or signing out ends
+  its access tokens and open streams within about 10 seconds, and reusing any
+  superseded refresh token revokes that session
 - **Observability**: zerolog structured logs, Prometheus metrics, optional
   OpenTelemetry or Elastic APM
 - Docker Compose for local Postgres
