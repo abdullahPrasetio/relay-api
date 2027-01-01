@@ -30,7 +30,9 @@ func SecurityHeaders() fiber.Handler {
 // share a quota; everything else is counted per client IP. The token is verified
 // here because an unverified subject would let a caller mint fresh quotas.
 func RateLimiter(perMinute int, authCfg *auth.Config) fiber.Handler {
-	return newLimiter(perMinute, func(c *fiber.Ctx) string {
+	// The public mock route has its own, higher limit: other servers call it
+	// in bursts and the workspace id in the path scopes it.
+	return newLimiter(perMinute, isMockPath, func(c *fiber.Ctx) string {
 		if raw, ok := strings.CutPrefix(c.Get(fiber.HeaderAuthorization), "Bearer "); ok {
 			if claims, err := auth.Verify(raw, authCfg); err == nil && claims.Subject != "" {
 				return "user:" + claims.Subject
@@ -43,13 +45,14 @@ func RateLimiter(perMinute int, authCfg *auth.Config) fiber.Handler {
 // CredentialRateLimiter is the strict per-IP limit, per minute, for endpoints
 // that accept a password. It slows down password guessing and bulk sign-ups.
 func CredentialRateLimiter(perMinute int) fiber.Handler {
-	return newLimiter(perMinute, func(c *fiber.Ctx) string { return c.IP() })
+	return newLimiter(perMinute, nil, func(c *fiber.Ctx) string { return c.IP() })
 }
 
-func newLimiter(perMinute int, key func(*fiber.Ctx) string) fiber.Handler {
+func newLimiter(perMinute int, next func(*fiber.Ctx) bool, key func(*fiber.Ctx) string) fiber.Handler {
 	return limiter.New(limiter.Config{
 		Max:          perMinute,
 		Expiration:   1 * time.Minute,
+		Next:         next,
 		KeyGenerator: key,
 		LimitReached: func(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{

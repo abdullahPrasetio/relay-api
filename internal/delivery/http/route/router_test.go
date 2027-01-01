@@ -1,7 +1,9 @@
 package route
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -29,6 +31,55 @@ func (stubInviteUseCase) AcceptInvite(context.Context, uuid.UUID, string) (*enti
 	return nil, "", nil
 }
 
+// stubMockUseCase answers the public mock route without a database.
+type stubMockUseCase struct{}
+
+func (stubMockUseCase) List(context.Context, uuid.UUID, string) ([]entity.MockEndpoint, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) Create(context.Context, uuid.UUID, string, usecase.CreateMockInput) (*entity.MockEndpoint, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) Update(context.Context, uuid.UUID, uuid.UUID, usecase.UpdateMockInput) (*entity.MockEndpoint, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) Delete(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+
+func (stubMockUseCase) ListLogs(context.Context, uuid.UUID, string, int) ([]entity.MockRequestLog, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) ListScenarios(context.Context, uuid.UUID, uuid.UUID) ([]entity.MockScenario, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) CreateScenario(context.Context, uuid.UUID, uuid.UUID, usecase.CreateScenarioInput) (*entity.MockScenario, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) UpdateScenario(context.Context, uuid.UUID, uuid.UUID, usecase.UpdateScenarioInput) (*entity.MockScenario, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) DeleteScenario(context.Context, uuid.UUID, uuid.UUID) error { return nil }
+
+func (stubMockUseCase) CreateFromRequest(context.Context, uuid.UUID, string, string, usecase.MockFromRequestInput) (*entity.MockEndpoint, error) {
+	return nil, nil
+}
+
+func (stubMockUseCase) GenerateFromCollection(context.Context, uuid.UUID, string, string, usecase.MockFromRequestInput) ([]entity.MockEndpoint, []usecase.SkippedMock, error) {
+	return nil, nil, nil
+}
+
+func (stubMockUseCase) Resolve(context.Context, string, entity.MockRequest) (*entity.MockResponse, error) {
+	return &entity.MockResponse{Matched: false, StatusCode: 404}, nil
+}
+
+func (stubMockUseCase) RecordHit(context.Context, *entity.MockRequestLog) error { return nil }
+
 // TestSetupRegistersInviteAndAuditRoutes pins the phase-2 invite/audit surface
 // and proves route registration does not conflict with the existing workspace
 // or (separately mounted) realtime groups.
@@ -44,6 +95,7 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 		&handler.CommentHandler{},
 		&handler.KeyHandler{},
 		&handler.HealthHandler{},
+		handler.NewMockHandler(stubMockUseCase{}),
 		&auth.Config{Secret: "test-secret-at-least-32-bytes-long!!"},
 		func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusTooManyRequests) },
 		"test",
@@ -74,6 +126,13 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 		"GET /api/v1/workspaces/:id/mentions",
 		"PATCH /api/v1/comments/:id",
 		"DELETE /api/v1/comments/:id",
+		"GET /api/v1/workspaces/:id/mocks",
+		"POST /api/v1/workspaces/:id/mocks",
+		"GET /api/v1/workspaces/:id/mock-logs",
+		"PATCH /api/v1/mocks/:mockId",
+		"DELETE /api/v1/mocks/:mockId",
+		"POST /api/v1/workspaces/:id/mocks/from-request/:requestId",
+		"POST /api/v1/workspaces/:id/mocks/from-collection/:collectionId",
 	}
 	for _, route := range want {
 		if !registered[route] {
@@ -167,7 +226,31 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 	if res.StatusCode != fiber.StatusUnauthorized {
 		t.Fatalf("GET /workspaces/:id/mentions status = %d, want 401", res.StatusCode)
 	}
+
+	// The public mock route needs no bearer token and reports a miss as 404
+	// with a MOCK_NOT_FOUND body.
+	res, err = app.Test(httptest.NewRequest("GET", "/mock/ws_x/orders/1", nil))
+	if err != nil {
+		t.Fatalf("public mock request: %v", err)
+	}
+	if res.StatusCode != fiber.StatusNotFound {
+		t.Fatalf("GET /mock/:workspaceId/* status = %d, want 404", res.StatusCode)
+	}
+	body, _ := io.ReadAll(res.Body)
+	if !bytes.Contains(body, []byte("MOCK_NOT_FOUND")) {
+		t.Fatalf("mock miss body = %s, want MOCK_NOT_FOUND", body)
+	}
+
+	// Managing mocks still needs the bearer token.
+	res, err = app.Test(httptest.NewRequest("POST", "/api/v1/workspaces/ws_x/mocks", nil))
+	if err != nil {
+		t.Fatalf("create mock request: %v", err)
+	}
+	if res.StatusCode != fiber.StatusUnauthorized {
+		t.Fatalf("POST /workspaces/:id/mocks status = %d, want 401", res.StatusCode)
+	}
 }
 
-// Ensure the stub satisfies the interface at compile time.
+// Ensure the stubs satisfy the interfaces at compile time.
 var _ usecase.InviteUseCase = stubInviteUseCase{}
+var _ usecase.MockUseCase = stubMockUseCase{}

@@ -100,3 +100,37 @@ func TestParseTrustedProxiesRejectsGarbage(t *testing.T) {
 	_, err := ParseTrustedProxies("10.0.0.1, nginx")
 	assert.ErrorContains(t, err, "nginx")
 }
+
+func TestRateLimiterExemptsMockPathsOnly(t *testing.T) {
+	app := fiber.New()
+	app.Use(RateLimiter(1, testAuth))
+	app.Get("/api/v1/workspaces", func(c *fiber.Ctx) error { return c.SendStatus(200) })
+	app.Get("/mock/ws_1/orders", func(c *fiber.Ctx) error { return c.SendStatus(200) })
+
+	for i := 0; i < 3; i++ {
+		res, err := app.Test(httptest.NewRequest("GET", "/mock/ws_1/orders", nil))
+		require.NoError(t, err)
+		assert.Equal(t, 200, res.StatusCode, "mock routes use their own limiter")
+	}
+
+	res, err := app.Test(httptest.NewRequest("GET", "/api/v1/workspaces", nil))
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.StatusCode)
+
+	res, err = app.Test(httptest.NewRequest("GET", "/api/v1/workspaces", nil))
+	require.NoError(t, err)
+	assert.Equal(t, 429, res.StatusCode)
+
+	// Credential limiter must never skip /mock/ paths.
+	credApp := fiber.New()
+	credApp.Use(CredentialRateLimiter(1))
+	credApp.Get("/mock/ws_1/orders", func(c *fiber.Ctx) error { return c.SendStatus(200) })
+
+	res, err = credApp.Test(httptest.NewRequest("GET", "/mock/ws_1/orders", nil))
+	require.NoError(t, err)
+	assert.Equal(t, 200, res.StatusCode)
+
+	res, err = credApp.Test(httptest.NewRequest("GET", "/mock/ws_1/orders", nil))
+	require.NoError(t, err)
+	assert.Equal(t, 429, res.StatusCode)
+}

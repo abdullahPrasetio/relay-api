@@ -81,6 +81,10 @@ refresh.
 | Changes | `GET /api/v1/workspaces/:id/changes?since=0&limit=500`, `POST /api/v1/workspaces/:id/changes` | Bearer; viewer+ pull, editor+ push |
 | Comments | `GET /api/v1/workspaces/:id/comments?entityId=<id>&before=&limit=`, `POST /api/v1/workspaces/:id/comments`, `PATCH /api/v1/comments/:id`, `DELETE /api/v1/comments/:id` | Bearer; viewer+ read, any member posts, author/admin+ edit |
 | Mentions | `GET /api/v1/workspaces/:id/mentions?before=&limit=` | Bearer; viewer+; comments mentioning the caller |
+| Mocks | `GET`/`POST /api/v1/workspaces/:id/mocks`, `PATCH`/`DELETE /api/v1/mocks/:mockId`, `GET /api/v1/workspaces/:id/mock-logs?limit=` | Bearer; viewer+ read, editor+ write |
+| Mock scenarios | `GET`/`POST /api/v1/mocks/:mockId/scenarios`, `PATCH`/`DELETE /api/v1/scenarios/:scenarioId` | Bearer; viewer+ read, editor+ write |
+| Mocks from saved requests | `POST /api/v1/workspaces/:id/mocks/from-request/:requestId`, `POST /api/v1/workspaces/:id/mocks/from-collection/:collectionId` | Bearer; editor+ |
+| Mock serving | `ANY /mock/:workspaceId/<path>` | Public (no bearer; 600 req/min per IP) |
 | Metrics | `GET /metrics` | Public outside production |
 
 Comment payloads accept `mentions: [userId]`; every id must be a current
@@ -103,6 +107,133 @@ afterwards. A missing, unknown, expired or used token answers `403`.
 
 A fresh server has no workspace to invite from: start it once with
 `REGISTRATION_MODE=open`, create the first account, then remove the setting.
+
+### Mock server
+
+Mock endpoints are defined once on the server and served to *any* HTTP client,
+so another machine can call a stub while the desktop app is closed.
+
+```json
+POST /api/v1/workspaces/ws_123/mocks
+{
+  "name": "List orders",
+  "method": "GET",
+  "path": "/orders/{id}",
+  "statusCode": 200,
+  "responseHeaders": {"X-Source": "relay"},
+  "responseBody": "{\"id\":42,\"status\":\"paid\"}",
+  "delayMs": 0,
+  "enabled": true
+}
+```
+
+```bash
+curl http://relay.example.com:8080/mock/ws_123/orders/42
+```
+
+- The public URL is `<scheme>://<host>/mock/<workspaceId>` + the mock `path`;
+  `GET` list responses return that base as `mockBaseUrl` plus a ready `url` per
+  endpoint.
+- Matching is per method and path. A literal path wins; `{name}` segments match
+  exactly one non-empty segment, so `/orders/{id}` answers `/orders/42` but not
+  `/orders` or `/orders/42/items`.
+- One mock per method+path per workspace (unique index); a second one is `409`.
+- `delayMs` (0-10000) is applied before the response, and every matched hit is
+  appended to `mock_request_logs` with status and latency; read them with
+  `GET /api/v1/workspaces/:id/mock-logs`.
+- A miss answers `404` with `{"code":"MOCK_NOT_FOUND", ...}` and does not log.
+- `HEAD` is answered by the `GET` mock of the same path. `Content-Type` defaults
+  to `application/json`; framing headers (`Content-Length`, `Transfer-Encoding`,
+  `Connection`, ...) cannot be set per mock.
+- The public route is exempt from the global 100 req/min limiter and has its own
+  600 req/min per IP limit. It requires no bearer token — treat the workspace id
+  as the capability, exactly like an invite token.
+
+#### Scenarios
+
+A scenario overrides its endpoint's status, headers and body when its
+conditions match; `delayMs` stays on the endpoint.
+
+```json
+POST /api/v1/mocks/<mockId>/scenarios
+{
+  "name": "already paid",
+  "statusCode": 409,
+  "conditions": [
+    {"source": "query",  "key": "state",   "operator": "equals", "value": "paid"},
+    {"source": "header", "key": "X-Tenant", "operator": "exists"},
+    {"source": "body",   "key": "items.0.qty", "operator": "gt", "value": "10"}
+  ]
+}
+```
+
+- `evaluationMode` on the endpoint is `auto` (default) or `manual`. In `auto`,
+  the first scenario whose conditions all hold answers; otherwise the scenario
+  flagged `isDefault`, otherwise the endpoint itself. `manual` pins
+  `activeScenarioId` regardless of conditions:
+  `PATCH /api/v1/mocks/:mockId {"evaluationMode":"manual","activeScenarioId":"<id>"}`
+  (`"activeScenarioId": null` clears the pin). A scenario-less endpoint keeps
+  answering with its own response.
+- Conditions are AND-ed. Sources are `query`, `header` (case-insensitive) and
+  `body` (JSON, dotted path such as `items.0.qty`). Operators: `equals`,
+  `not_equals`, `contains`, `not_contains`, `exists`, `not_exists`, `regex`,
+  `gt`, `lt` (`gt`/`lt` compare numerically when both sides parse as numbers).
+  A scenario with no conditions never auto-matches.
+- Bodies and headers support request placeholders: `{{request.query.name}}`,
+  `{{request.header.x-token}}`, `{{request.body.items.0.id}}`,
+  `{{request.method}}`, `{{request.path}}`. Missing values render as an empty
+  string. A response that renders past 2 MiB is replaced by `413` with
+  `{"code":"MOCK_RESPONSE_TOO_LARGE", ...}`.
+- Responses carry `X-Relay-Mock-Scenario: <name>` when a scenario answered.
+- `mock_request_logs` grows until `go run ./cmd/prune` runs; the server never
+  prunes on its own, so schedule it. Each run deletes hits older than 30 days;
+  adjust with `-mock-logs-days <days>` (`-1` disables pruning).
+
+#### Creating mocks from saved requests
+
+```json
+POST /api/v1/workspaces/ws_123/mocks/from-request/req_1
+{}
+```
+
+The mock inherits the request's `method` and the path of its `url` (scheme,
+host and query are dropped; `{{id}}` becomes `{id}`), so one request produces
+`GET /orders/{id}` rather than a timestamped URL. Any field in the body —
+`name`, `method`, `path`, `statusCode`, `responseHeaders`, `responseBody`,
+`delayMs`, `delayMaxMs`, `errorRate`, `errorStatusCode` — overrides the parsed
+value, which is how a client handles payloads this server does not understand.
+
+`POST /api/v1/workspaces/:id/mocks/from-collection/:collectionId` runs the same
+conversion for every request under a collection (folders included) and answers
+`{created, skipped}`. A request whose method+path already has a mock, or whose
+payload has no URL, is reported in `skipped` with a reason instead of failing
+the batch — so the call is safe to repeat.
+
+#### Fault injection and file responses
+
+```json
+PATCH /api/v1/mocks/<mockId>
+{"delayMs": 50, "delayMaxMs": 400, "errorRate": 20, "errorStatusCode": 503}
+```
+
+- `delayMaxMs` (>= `delayMs`, or `0` for off) turns the delay into a uniform
+  random range, so a caller's timeout handling actually gets exercised. Raising
+  `delayMs` alone above the stored `delayMaxMs` is a `422`; send both.
+- `errorRate` (0-100) answers that share of requests with `errorStatusCode`
+  (400-599, default 500), body `{"error":"Simulated error","injected":true}`
+  and header `X-Relay-Mock-Error: true`. File responses are replaced too.
+- A scenario can return binary data instead of text:
+
+  ```json
+  POST /api/v1/mocks/<mockId>/scenarios
+  {"name": "invoice", "responseType": "file",
+   "fileName": "invoice.pdf", "fileBase64": "JVBERi0xLjQK..."}
+  ```
+
+  The body is decoded (2 MiB cap), `Content-Type` is guessed from the file
+  extension (falling back to `application/octet-stream` unless the mock sets
+  one) and the response carries `Content-Disposition: inline; filename="..."`.
+  `fileName` must be a plain name — no path separators.
 
 ### Delta sync
 

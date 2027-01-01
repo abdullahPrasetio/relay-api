@@ -131,6 +131,9 @@ func main() {
 
 	keyUC := usecase.NewKeyUseCase(dbrepo.NewDeviceKeyRepository(db), workspaceRepo)
 
+	mockRepo := dbrepo.NewMockRepository(db)
+	mockUC := usecase.NewMockUseCase(workspaceRepo, mockRepo)
+
 	startTime := time.Now()
 	authHandler := handler.NewAuthHandler(authUC, val)
 	workspaceHandler := handler.NewWorkspaceHandler(workspaceUC)
@@ -139,6 +142,7 @@ func main() {
 	monitorHandler := handler.NewMonitorHandler(monitorUC)
 	commentHandler := handler.NewCommentHandler(commentUC)
 	keyHandler := handler.NewKeyHandler(keyUC)
+	mockHandler := handler.NewMockHandler(mockUC)
 	healthHandler := handler.NewHealthHandler(sqlDB, startTime, version)
 
 	trustedProxies, err := mw.ParseTrustedProxies(cfg.App.TrustedProxies)
@@ -183,7 +187,7 @@ func main() {
 		CaptureBodies: cfg.Log.HTTPBodies,
 	}))
 
-	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, mw.CredentialRateLimiter(cfg.App.RateLimitAuth), cfg.App.Env)
+	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, mockHandler, authCfg, mw.CredentialRateLimiter(cfg.App.RateLimitAuth), cfg.App.Env)
 
 	go func() {
 		addr := ":" + cfg.App.Port

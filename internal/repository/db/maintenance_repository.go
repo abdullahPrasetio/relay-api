@@ -52,3 +52,27 @@ func (r *MaintenanceRepository) PruneOps(ctx context.Context, before time.Time) 
 	}
 	return result.RowsAffected, nil
 }
+
+// CountMockLogsBefore returns how many mock_request_logs rows are older than
+// before. It backs cmd/prune's dry-run path.
+func (r *MaintenanceRepository) CountMockLogsBefore(ctx context.Context, before time.Time) (int64, error) {
+	var count int64
+	if err := r.db.WithContext(ctx).
+		Raw(`SELECT COUNT(*) FROM mock_request_logs WHERE created_at < ?`, before).
+		Scan(&count).Error; err != nil {
+		return 0, fmt.Errorf("count mock_request_logs before %s: %w", before.UTC().Format(time.RFC3339), err)
+	}
+	return count, nil
+}
+
+// PruneMockLogs deletes mock_request_logs rows older than before and returns
+// the number of rows removed. The log is a debugging aid for mock callers, not
+// a source of truth, so a bounded window is safe.
+func (r *MaintenanceRepository) PruneMockLogs(ctx context.Context, before time.Time) (int64, error) {
+	result := r.db.WithContext(ctx).
+		Exec(`DELETE FROM mock_request_logs WHERE created_at < ?`, before)
+	if result.Error != nil {
+		return 0, fmt.Errorf("prune mock_request_logs before %s: %w", before.UTC().Format(time.RFC3339), result.Error)
+	}
+	return result.RowsAffected, nil
+}
