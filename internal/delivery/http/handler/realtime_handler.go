@@ -30,12 +30,14 @@ const (
 // with their own cursor, which makes dropped connections and dropped
 // notifications harmless.
 type RealtimeHandler struct {
-	workspaces  usecase.WorkspaceUseCase
-	changes     realtime.ChangeSource
-	presence    realtime.PresenceStore
-	heartbeat   time.Duration
-	presenceTTL time.Duration
-	now         func() time.Time
+	workspaces       usecase.WorkspaceUseCase
+	changes          realtime.ChangeSource
+	presence         realtime.PresenceStore
+	presenceSource   realtime.PresenceSource
+	presenceNotifier realtime.PresenceNotifier
+	heartbeat        time.Duration
+	presenceTTL      time.Duration
+	now              func() time.Time
 }
 
 // RealtimeOption customises the realtime handler.
@@ -66,6 +68,21 @@ func WithRealtimeClock(fn func() time.Time) RealtimeOption {
 		if fn != nil {
 			h.now = fn
 		}
+	}
+}
+
+// WithPresenceSource enables forwarding lightweight `event: presence` frames
+// on the SSE change stream.
+func WithPresenceSource(s realtime.PresenceSource) RealtimeOption {
+	return func(h *RealtimeHandler) {
+		h.presenceSource = s
+	}
+}
+
+// WithPresenceNotifier publishes presence updates after PostPresence writes.
+func WithPresenceNotifier(n realtime.PresenceNotifier) RealtimeOption {
+	return func(h *RealtimeHandler) {
+		h.presenceNotifier = n
 	}
 }
 
@@ -137,8 +154,11 @@ func writeRealtimeError(c *fiber.Ctx, err error) error {
 // plus a `: heartbeat` comment every heartbeat interval. Last-Event-ID is
 // accepted but deliberately advisory: clients resume by pulling the delta log
 // with their own cursor instead of relying on a replay buffer here.
+//
+// Membership is checked again before every event, so a removed member receives
+// nothing after the removal. Without events the next heartbeat ends the stream.
 func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
-	_, workspaceID, err := h.authorize(c)
+	uid, workspaceID, err := h.authorize(c)
 	if err != nil {
 		return writeRealtimeError(c, err)
 	}
@@ -156,6 +176,13 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 		return response.InternalError(c)
 	}
 
+	var presenceCh <-chan realtime.PresenceEvent
+	if h.presenceSource != nil {
+		if ch, err := h.presenceSource.ListenPresence(ctx, workspaceID); err == nil {
+			presenceCh = ch
+		}
+	}
+
 	c.Set(fiber.HeaderContentType, "text/event-stream")
 	c.Set(fiber.HeaderCacheControl, "no-cache")
 	c.Set(fiber.HeaderConnection, "keep-alive")
@@ -170,6 +197,10 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 		heartbeat = defaultHeartbeatInterval
 	}
 	requestDone := c.Context().Done()
+	membership := func() error {
+		_, err := h.workspaces.GetWorkspace(ctx, uid, workspaceID)
+		return err
+	}
 
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer cancel()
@@ -200,7 +231,9 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 			case <-requestDone:
 				return
 			case seq, ok := <-seqs:
-				if !ok {
+				// A failed lookup also ends the stream: the client reconnects and
+				// pulls, so closing loses nothing.
+				if !ok || membership() != nil {
 					return
 				}
 				data, err := json.Marshal(fiber.Map{"seq": seq})
@@ -213,7 +246,30 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 				if err := w.Flush(); err != nil {
 					return
 				}
+			case ev, ok := <-presenceCh:
+				if !ok {
+					presenceCh = nil
+					continue
+				}
+				if membership() != nil {
+					return
+				}
+				data, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				if _, err := fmt.Fprintf(w, "event: presence\ndata: %s\n\n", data); err != nil {
+					return
+				}
+				if err := w.Flush(); err != nil {
+					return
+				}
 			case <-ticker.C:
+				// A heartbeat carries no data, so a passing database error is not
+				// worth dropping every open stream.
+				if err := membership(); errors.Is(err, usecase.ErrNotFound) || errors.Is(err, usecase.ErrForbidden) {
+					return
+				}
 				if _, err := w.WriteString(": heartbeat\n\n"); err != nil {
 					return
 				}
@@ -261,6 +317,11 @@ func (h *RealtimeHandler) PostPresence(c *fiber.Ctx) error {
 	}
 	if err := h.presence.UpsertPresence(c.UserContext(), record); err != nil {
 		return response.InternalError(c)
+	}
+	if h.presenceNotifier != nil {
+		// Best-effort hint: the row is already persisted, so a failed notify
+		// must not turn a successful presence heartbeat into an error.
+		_ = h.presenceNotifier.NotifyPresence(c.UserContext(), record)
 	}
 	return response.Success(c, "presence recorded", record)
 }

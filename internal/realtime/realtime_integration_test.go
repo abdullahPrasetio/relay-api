@@ -171,8 +171,11 @@ func TestListenerReconnectsAfterConnectionLoss(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, terminated.Valid && terminated.Bool, "listener backend was not found in pg_stat_activity")
 
-	// The listener reconnects with backoff; poll with fresh sequences until one
-	// arrives again (signals sent while disconnected are intentionally lost).
+	// Signals sent while disconnected are lost, so the listener asks subscribers
+	// to pull as soon as it is back, without waiting for another change.
+	require.Equal(t, realtime.ResyncSeq, receive(t, ch, 15*time.Second))
+
+	// Fresh sequences are delivered again.
 	deadline := time.Now().Add(15 * time.Second)
 	var got int64
 	for time.Now().Before(deadline) {
@@ -190,18 +193,68 @@ func TestListenerReconnectsAfterConnectionLoss(t *testing.T) {
 	require.Positive(t, got, "listener did not receive any signal after the connection was terminated")
 }
 
+func TestPresenceNotificationsStayInTheirWorkspace(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	listener, err := realtime.NewListener(ctx, integrationDSN(t),
+		realtime.WithApplicationName(uniqueName("relay-rt-presence")))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, listener.Close()) }()
+
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readyCancel()
+	require.NoError(t, listener.WaitReady(readyCtx))
+
+	ws := uniqueName("ws_rt_presence")
+	mine, err := listener.ListenPresence(ctx, ws)
+	require.NoError(t, err)
+	other, err := listener.ListenPresence(ctx, uniqueName("ws_rt_presence_other"))
+	require.NoError(t, err)
+
+	user, entity := uuid.New(), "req_1"
+	require.NoError(t, realtime.NewNotifier(db).NotifyPresence(ctx, realtime.Presence{
+		WorkspaceID: ws, UserID: user, EntityID: &entity, LastSeen: time.Now(),
+	}))
+
+	select {
+	case ev := <-mine:
+		require.Equal(t, user, ev.UserID)
+		require.Equal(t, entity, *ev.EntityID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("presence event was not delivered")
+	}
+	select {
+	case ev := <-other:
+		t.Fatalf("another workspace received presence %+v", ev)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 func TestPresenceStoreUpsertAndTTL(t *testing.T) {
 	db := openIntegrationDB(t)
 	store := realtime.NewPresenceStore(db)
 	ctx := context.Background()
 
 	workspaceID := uniqueName("ws_rt_presence")
-	t.Cleanup(func() {
-		_, _ = db.Exec(`DELETE FROM presence WHERE workspace_id = $1`, workspaceID)
-	})
-
 	userA := uuid.New()
 	userB := uuid.New()
+	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM presence WHERE workspace_id = $1`, workspaceID)
+		_, _ = db.Exec(`DELETE FROM workspaces WHERE id = $1`, workspaceID)
+		_, _ = db.Exec(`DELETE FROM users WHERE id IN ($1, $2)`, userA, userB)
+	})
+	for _, id := range []uuid.UUID{userA, userB} {
+		_, err := db.Exec(`INSERT INTO users (id, name, email, password) VALUES ($1, 'user', $2, 'hash')`,
+			id, id.String()+"@example.test")
+		require.NoError(t, err)
+	}
+	_, err := db.Exec(`INSERT INTO workspaces (id, name, owner_id) VALUES ($1, 'presence', $2)`, workspaceID, userA)
+	require.NoError(t, err)
+	_, err = db.Exec(`INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ($1, $2, 'owner'), ($1, $3, 'editor')`,
+		workspaceID, userA, userB)
+	require.NoError(t, err)
 	now := time.Now().UTC().Truncate(time.Microsecond)
 
 	entity := "req_1"
@@ -246,6 +299,18 @@ func TestPresenceStoreUpsertAndTTL(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Nil(t, rows[0].EntityID)
+
+	// A removed member is no longer listed, however recent the row is.
+	require.NoError(t, store.UpsertPresence(ctx, realtime.Presence{WorkspaceID: workspaceID, UserID: userB, LastSeen: now}))
+	rows, err = store.PresenceSince(ctx, workspaceID, now.Add(-60*time.Second))
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	_, err = db.Exec(`DELETE FROM workspace_members WHERE workspace_id = $1 AND user_id = $2`, workspaceID, userB)
+	require.NoError(t, err)
+	rows, err = store.PresenceSince(ctx, workspaceID, now.Add(-60*time.Second))
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, userA, rows[0].UserID)
 
 	// A second workspace never leaks into this one's presence.
 	otherRows, err := store.PresenceSince(ctx, uniqueName("ws_rt_other"), now.Add(-time.Hour))
