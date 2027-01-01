@@ -53,9 +53,14 @@ See `.env.example` for the common defaults; add `JWT_SECRET` yourself.
 | `JWT_SECRET` | yes | At least 32 bytes; token signing fails below that |
 | `APP_ENV`, `APP_PORT` | no | Default `development`, `8080`; `/metrics` is 404 in `production` |
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL`, `JWT_REFRESH_GRACE` | no | Defaults `15m`, `720h`, `120s` |
+| `REGISTRATION_MODE` | no | Default `invite`: creating an account needs a workspace invite. `open` lets anyone register |
+| `RATE_LIMIT_PER_MINUTE` | no | Default `100`; counted per signed-in user, otherwise per client IP |
+| `RATE_LIMIT_AUTH_PER_MINUTE` | no | Default `10`; login and registration attempts per client IP |
+| `TRUSTED_PROXIES` | behind a proxy | Comma-separated IPs/CIDRs of your reverse proxy. Without it every visitor shares the proxy's IP quota, and `X-Forwarded-*` is ignored |
 | `REDIS_URL` | optional | Parsed by config; no Redis-backed feature is wired yet |
 | `OBSERVABILITY_PROVIDER` | optional | `none` (default in `.env.example`), `otel`, `elastic_apm` |
-| `LOG_LEVEL`, `LOG_DIR`, `LOG_HTTP_BODIES` | no | Structured logging controls |
+| `LOG_LEVEL`, `LOG_DIR` | no | Structured logging controls |
+| `LOG_HTTP_BODIES` | no | Default `false`. `true` writes request/response bodies to `api.log`; `/auth/*` and invite bodies are never logged and credential fields are masked |
 
 `DB_AUTO_MIGRATE` exists for local development only; it is rejected when
 `APP_ENV=production`. Use `cmd/migrate` for every real schema change.
@@ -84,13 +89,20 @@ responses carry `authorName` and `mentions: [{userId, name}]`, the mentions
 feed returns `{comments, nextBefore}` newest-first, and the member listing
 includes each member's `name` and `email`.
 
-The original scaffold's generic user CRUD (`GET`/`POST /api/v1/users` and
-`GET`/`PUT`/`DELETE /api/v1/users/:id`) is still mounted publicly; it is not
-part of the Relay client surface.
-
 Workspace IDs are opaque `ws_…` strings. Roles are `owner`, `admin`, `editor`
 and `viewer`; a workspace the caller cannot see is reported as `404`, not
 `403`, so membership does not leak.
+
+### Registration
+
+`POST /api/v1/auth/register` takes `name`, `email`, `password` and, unless
+`REGISTRATION_MODE=open`, an `inviteToken` from
+`POST /api/v1/workspaces/:id/invites`. Registering consumes the invite and adds
+the new account to its workspace, so do not call `/invites/:token/accept`
+afterwards. A missing, unknown, expired or used token answers `403`.
+
+A fresh server has no workspace to invite from: start it once with
+`REGISTRATION_MODE=open`, create the first account, then remove the setting.
 
 ### Delta sync
 

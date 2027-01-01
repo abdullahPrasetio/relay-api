@@ -83,11 +83,30 @@ type ObservabilityConfig struct {
 	OTLPEndpoint   string `mapstructure:"otlp_endpoint"`
 }
 
+// Values of AppConfig.RegistrationMode.
+const (
+	RegistrationInvite = "invite"
+	RegistrationOpen   = "open"
+)
+
 type AppConfig struct {
 	Env                string `mapstructure:"env"`
 	Port               string `mapstructure:"port"`
 	Name               string `mapstructure:"name"`
 	CORSAllowedOrigins string `mapstructure:"cors_allowed_origins"`
+
+	// RegistrationMode is "invite" (default: an account needs a workspace invite)
+	// or "open" (anyone can register).
+	RegistrationMode string `mapstructure:"registration_mode"` // REGISTRATION_MODE
+
+	// TrustedProxies lists the reverse proxies (IPs/CIDRs, comma separated) whose
+	// X-Forwarded-For is believed. Empty means the socket address is the client.
+	TrustedProxies string `mapstructure:"trusted_proxies"` // TRUSTED_PROXIES
+
+	// Requests per minute: RateLimit per signed-in user or anonymous IP,
+	// RateLimitAuth per IP on login and registration.
+	RateLimit     int `mapstructure:"rate_limit"`      // RATE_LIMIT_PER_MINUTE (default 100)
+	RateLimitAuth int `mapstructure:"rate_limit_auth"` // RATE_LIMIT_AUTH_PER_MINUTE (default 10)
 }
 
 type DBConfig struct {
@@ -139,7 +158,7 @@ type LogConfig struct {
 	Rotation     string `mapstructure:"rotation"`       // "size" | "daily"
 	MaxAgeDays   int    `mapstructure:"max_age_days"`   // retention for sink files
 	BodyMaxBytes int    `mapstructure:"body_max_bytes"` // per-body cap in access/thirdparty logs
-	HTTPBodies   bool   `mapstructure:"http_bodies"`    // capture request/response bodies in api.log
+	HTTPBodies   bool   `mapstructure:"http_bodies"`    // capture request/response bodies in api.log (default false)
 }
 
 func Load() (*Config, error) {
@@ -161,6 +180,10 @@ func Load() (*Config, error) {
 		"app.port":                               "APP_PORT",
 		"app.name":                               "APP_NAME",
 		"app.cors_allowed_origins":               "APP_CORS_ALLOWED_ORIGINS",
+		"app.registration_mode":                  "REGISTRATION_MODE",
+		"app.trusted_proxies":                    "TRUSTED_PROXIES",
+		"app.rate_limit":                         "RATE_LIMIT_PER_MINUTE",
+		"app.rate_limit_auth":                    "RATE_LIMIT_AUTH_PER_MINUTE",
 		"db.driver":                              "DB_DRIVER",
 		"db.host":                                "DB_HOST",
 		"db.port":                                "DB_PORT",
@@ -227,6 +250,9 @@ func Load() (*Config, error) {
 	v.SetDefault("app.port", "8080")
 	v.SetDefault("app.name", "service")
 	v.SetDefault("app.cors_allowed_origins", "http://localhost:3000")
+	v.SetDefault("app.registration_mode", RegistrationInvite)
+	v.SetDefault("app.rate_limit", 100)
+	v.SetDefault("app.rate_limit_auth", 10)
 	v.SetDefault("db.driver", "postgres")
 	v.SetDefault("db.host", "localhost")
 	v.SetDefault("db.port", "5432")
@@ -250,7 +276,7 @@ func Load() (*Config, error) {
 	v.SetDefault("log.rotation", "size")
 	v.SetDefault("log.max_age_days", 30)
 	v.SetDefault("log.body_max_bytes", 16384)
-	v.SetDefault("log.http_bodies", true)
+	v.SetDefault("log.http_bodies", false)
 	v.SetDefault("jwt.issuer", "service")
 	v.SetDefault("jwt.audience", "api")
 	v.SetDefault("jwt.expiry", "24h")
@@ -275,6 +301,15 @@ func Load() (*Config, error) {
 	var cfg Config
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshalling config: %w", err)
+	}
+
+	if m := cfg.App.RegistrationMode; m != RegistrationInvite && m != RegistrationOpen {
+		return nil, fmt.Errorf("REGISTRATION_MODE must be %q or %q, got %q", RegistrationInvite, RegistrationOpen, m)
+	}
+	// The limiter treats values below 1 as "use the library default", which would
+	// silently loosen the limit.
+	if cfg.App.RateLimit < 1 || cfg.App.RateLimitAuth < 1 {
+		return nil, fmt.Errorf("RATE_LIMIT_PER_MINUTE and RATE_LIMIT_AUTH_PER_MINUTE must be at least 1")
 	}
 
 	return &cfg, nil

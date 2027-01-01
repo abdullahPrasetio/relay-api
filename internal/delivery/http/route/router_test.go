@@ -36,7 +36,6 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 	app := fiber.New()
 	Setup(
 		app,
-		&handler.UserHandler{},
 		&handler.AuthHandler{},
 		&handler.WorkspaceHandler{},
 		handler.NewInviteHandler(stubInviteUseCase{}),
@@ -46,6 +45,7 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 		&handler.KeyHandler{},
 		&handler.HealthHandler{},
 		&auth.Config{Secret: "test-secret-at-least-32-bytes-long!!"},
+		func(c *fiber.Ctx) error { return c.SendStatus(fiber.StatusTooManyRequests) },
 		"test",
 	)
 
@@ -78,6 +78,35 @@ func TestSetupRegistersInviteAndAuditRoutes(t *testing.T) {
 	for _, route := range want {
 		if !registered[route] {
 			t.Errorf("route %q is not registered", route)
+		}
+	}
+
+	// Password endpoints run behind the credential limiter (stubbed to 429).
+	for _, path := range []string{"/api/v1/auth/login", "/api/v1/auth/register"} {
+		res, err := app.Test(httptest.NewRequest("POST", path, nil))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		if res.StatusCode != fiber.StatusTooManyRequests {
+			t.Errorf("POST %s status = %d, want 429 from the limiter", path, res.StatusCode)
+		}
+	}
+
+	// The scaffold's user CRUD exposed every account without auth. It must stay
+	// unmounted: account data is served by /auth/me and the member listing.
+	for _, target := range []struct{ method, path string }{
+		{"GET", "/api/v1/users"},
+		{"POST", "/api/v1/users"},
+		{"GET", "/api/v1/users/" + uuid.New().String()},
+		{"PUT", "/api/v1/users/" + uuid.New().String()},
+		{"DELETE", "/api/v1/users/" + uuid.New().String()},
+	} {
+		res, err := app.Test(httptest.NewRequest(target.method, target.path, nil))
+		if err != nil {
+			t.Fatalf("%s %s: %v", target.method, target.path, err)
+		}
+		if res.StatusCode != fiber.StatusNotFound {
+			t.Errorf("%s %s status = %d, want 404", target.method, target.path, res.StatusCode)
 		}
 	}
 

@@ -110,6 +110,20 @@ func TestRegisterConflict(t *testing.T) {
 	assert.Equal(t, fiber.StatusConflict, resp.StatusCode)
 }
 
+func TestRegisterInviteErrorsAreForbidden(t *testing.T) {
+	for _, ucErr := range []error{usecase.ErrInviteRequired, usecase.ErrInviteInvalid} {
+		var got *usecase.RegisterRequest
+		app := newTestApp(&stubAuthUC{register: func(_ context.Context, r *usecase.RegisterRequest) (*entity.User, error) {
+			got = r
+			return nil, ucErr
+		}})
+		resp := postJSON(t, app, "/auth/register",
+			`{"name":"Ada","email":"a@example.com","password":"password123","inviteToken":"tok"}`)
+		assert.Equal(t, fiber.StatusForbidden, resp.StatusCode)
+		assert.Equal(t, "tok", got.InviteToken)
+	}
+}
+
 func TestLoginErrorMapping(t *testing.T) {
 	cases := []struct {
 		name   string

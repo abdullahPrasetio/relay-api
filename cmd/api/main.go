@@ -93,10 +93,13 @@ func main() {
 		log.Warn().Int("bytes", len(authCfg.Secret)).
 			Msg("JWT_SECRET is shorter than 32 bytes: token signing will fail")
 	}
-	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), authCfg, usecase.AuthOptions{
+	inviteRepo := dbrepo.NewInviteRepository(db)
+	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), inviteRepo, authCfg, usecase.AuthOptions{
 		AccessTTL:   accessTTL,
 		RefreshTTL:  durationOr(cfg.JWT.RefreshTTL, usecase.DefaultRefreshTTL),
 		GracePeriod: durationOr(cfg.JWT.RefreshGrace, usecase.DefaultRefreshGrace),
+
+		OpenRegistration: cfg.App.RegistrationMode == config.RegistrationOpen,
 	})
 
 	workspaceRepo := dbrepo.NewWorkspaceRepository(db)
@@ -112,7 +115,7 @@ func main() {
 	presence := realtime.NewPresenceStore(sqlDB)
 
 	workspaceUC := usecase.WithChangeNotifier(usecase.NewWorkspaceUseCase(workspaceRepo), notifier)
-	inviteUC := usecase.NewInviteUseCase(dbrepo.NewInviteRepository(db), workspaceRepo)
+	inviteUC := usecase.NewInviteUseCase(inviteRepo, workspaceRepo)
 
 	monitorRepo := dbrepo.NewMonitorRepository(db)
 	monitorExecutor := monitor.NewExecutor(
@@ -129,7 +132,6 @@ func main() {
 	keyUC := usecase.NewKeyUseCase(dbrepo.NewDeviceKeyRepository(db), workspaceRepo)
 
 	startTime := time.Now()
-	userHandler := handler.NewUserHandler(userUC, val)
 	authHandler := handler.NewAuthHandler(authUC, val)
 	workspaceHandler := handler.NewWorkspaceHandler(workspaceUC)
 	inviteHandler := handler.NewInviteHandler(inviteUC)
@@ -139,7 +141,12 @@ func main() {
 	keyHandler := handler.NewKeyHandler(keyUC)
 	healthHandler := handler.NewHealthHandler(sqlDB, startTime, version)
 
-	app := fiber.New(fiber.Config{
+	trustedProxies, err := mw.ParseTrustedProxies(cfg.App.TrustedProxies)
+	if err != nil {
+		log.Fatal().Err(err).Msg("invalid TRUSTED_PROXIES")
+	}
+
+	app := fiber.New(mw.WithTrustedProxies(fiber.Config{
 		AppName:     cfg.App.Name,
 		BodyLimit:   4 * 1024 * 1024,
 		ReadTimeout: 10 * time.Second,
@@ -158,14 +165,16 @@ func main() {
 				"message": http.StatusText(code),
 			})
 		},
-	})
+	}, trustedProxies))
 
 	app.Use(mw.Recover())
+	app.Use(mw.ClientIP(trustedProxies))
 	app.Use(mw.RequestID())
 	app.Use(mw.SecurityHeaders())
-	app.Use(mw.RateLimiter())
+	app.Use(mw.RateLimiter(cfg.App.RateLimit, authCfg))
 	app.Use(mw.RequestLogger())
 	app.Use(mw.CORS(cfg.App.CORSAllowedOrigins))
+	app.Use(mw.MockCORS())
 	app.Use(obsProvider.HTTPMiddleware())
 	app.Use(observability.MetricsMiddleware())
 	// Full request/response journal → api.log (after obs so trace_id is available).
@@ -174,7 +183,7 @@ func main() {
 		CaptureBodies: cfg.Log.HTTPBodies,
 	}))
 
-	route.Setup(app, userHandler, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, cfg.App.Env)
+	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, mw.CredentialRateLimiter(cfg.App.RateLimitAuth), cfg.App.Env)
 
 	go func() {
 		addr := ":" + cfg.App.Port

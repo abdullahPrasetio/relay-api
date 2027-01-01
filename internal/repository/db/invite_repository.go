@@ -178,6 +178,16 @@ func (r *inviteRepository) AcceptInvite(ctx context.Context, tokenHash string, u
 	return &workspace, role, nil
 }
 
+func (r *inviteRepository) RegisterWithInvite(ctx context.Context, tokenHash string, user *entity.User) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := NewUserRepository(tx).Create(ctx, user); err != nil {
+			return err
+		}
+		_, _, err := NewInviteRepository(tx).AcceptInvite(ctx, tokenHash, user.ID)
+		return err
+	})
+}
+
 type inviteInfoRow struct {
 	WorkspaceID   string       `gorm:"column:workspace_id"`
 	WorkspaceName string       `gorm:"column:workspace_name"`

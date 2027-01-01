@@ -15,6 +15,7 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/abdullahPrasetio/relay-api/internal/domain/entity"
+	domainrepo "github.com/abdullahPrasetio/relay-api/internal/domain/repository"
 	"github.com/abdullahPrasetio/relay-api/pkg/auth"
 )
 
@@ -243,6 +244,7 @@ func newAuthHarness(t *testing.T) (*authUseCase, *fakeUserRepo, *fakeSessionRepo
 		users,
 		&fakeUserUC{repo: users},
 		sessions,
+		&stubInviteRepo{},
 		&auth.Config{
 			Secret:   strings.Repeat("k", 32),
 			Issuer:   "relay-test",
@@ -447,6 +449,7 @@ func TestListAndRevokeDevices(t *testing.T) {
 
 func TestRegisterValidationAndConflict(t *testing.T) {
 	uc, _, _, _, _ := newAuthHarness(t)
+	uc.opts.OpenRegistration = true
 
 	cases := []struct {
 		name string
@@ -472,4 +475,36 @@ func TestRegisterValidationAndConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, uuid.Nil, user.ID)
 	assert.NotEqual(t, "password123", user.Password, "password must be bcrypt hashed")
+}
+
+func TestRegisterWithoutInviteFollowsMode(t *testing.T) {
+	ctx := context.Background()
+	req := &RegisterRequest{Name: "New", Email: "new@example.com", Password: "password123"}
+
+	closed, users, _, _, _ := newAuthHarness(t)
+	_, err := closed.Register(ctx, req)
+	assert.ErrorIs(t, err, ErrInviteRequired, "the zero-value options must keep registration closed")
+	_, err = users.FindByEmail(ctx, req.Email)
+	assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+
+	open, _, _, _, _ := newAuthHarness(t)
+	open.opts.OpenRegistration = true
+	user, err := open.Register(ctx, req)
+	require.NoError(t, err)
+	assert.Equal(t, req.Email, user.Email)
+}
+
+func TestRegisterWithBadInviteDoesNotRevealEmails(t *testing.T) {
+	for _, repoErr := range []error{
+		domainrepo.ErrInviteNotFound, domainrepo.ErrInviteExpired, domainrepo.ErrInviteUsed,
+	} {
+		uc, _, _, _, existing := newAuthHarness(t)
+		uc.opts.OpenRegistration = true // a bad token is rejected in open mode too
+		uc.invites = &stubInviteRepo{infoErr: repoErr}
+
+		_, err := uc.Register(context.Background(), &RegisterRequest{
+			Name: "New", Email: existing.Email, Password: "password123", InviteToken: "bad",
+		})
+		assert.ErrorIs(t, err, ErrInviteInvalid)
+	}
 }

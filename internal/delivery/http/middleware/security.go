@@ -1,11 +1,14 @@
 package middleware
 
 import (
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/helmet"
 	"github.com/gofiber/fiber/v2/middleware/limiter"
+
+	"github.com/abdullahPrasetio/relay-api/pkg/auth"
 )
 
 func SecurityHeaders() fiber.Handler {
@@ -22,13 +25,32 @@ func SecurityHeaders() fiber.Handler {
 	})
 }
 
-func RateLimiter() fiber.Handler {
+// RateLimiter is the global limit, per minute. Requests with a valid access
+// token are counted per user, so people behind one office IP or proxy do not
+// share a quota; everything else is counted per client IP. The token is verified
+// here because an unverified subject would let a caller mint fresh quotas.
+func RateLimiter(perMinute int, authCfg *auth.Config) fiber.Handler {
+	return newLimiter(perMinute, func(c *fiber.Ctx) string {
+		if raw, ok := strings.CutPrefix(c.Get(fiber.HeaderAuthorization), "Bearer "); ok {
+			if claims, err := auth.Verify(raw, authCfg); err == nil && claims.Subject != "" {
+				return "user:" + claims.Subject
+			}
+		}
+		return "ip:" + c.IP()
+	})
+}
+
+// CredentialRateLimiter is the strict per-IP limit, per minute, for endpoints
+// that accept a password. It slows down password guessing and bulk sign-ups.
+func CredentialRateLimiter(perMinute int) fiber.Handler {
+	return newLimiter(perMinute, func(c *fiber.Ctx) string { return c.IP() })
+}
+
+func newLimiter(perMinute int, key func(*fiber.Ctx) string) fiber.Handler {
 	return limiter.New(limiter.Config{
-		Max:        100,
-		Expiration: 1 * time.Minute,
-		KeyGenerator: func(c *fiber.Ctx) string {
-			return c.IP()
-		},
+		Max:          perMinute,
+		Expiration:   1 * time.Minute,
+		KeyGenerator: key,
 		LimitReached: func(c *fiber.Ctx) error {
 			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
 				"status":  false,

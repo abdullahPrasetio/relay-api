@@ -4,7 +4,7 @@ The service writes four structured JSON log files to `logs/`:
 
 | File | One line per | Embeds |
 |---|---|---|
-| `api.log` | HTTP request | full request + response, `thirdparty[]`, `trace[]`, `trace_id` |
+| `api.log` | HTTP request | request + response (bodies only with `LOG_HTTP_BODIES=true`, credentials masked), `thirdparty[]`, `trace[]`, `trace_id` |
 | `consumer.log` | consumed message | `thirdparty[]`, `trace[]`, `trace_id` |
 | `thirdparty.log` | outbound third-party call | method/url/status/latency + bodies |
 | `trace.log` | custom trace point (`AddTrace`) | name + data |

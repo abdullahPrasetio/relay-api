@@ -23,6 +23,7 @@ import (
 	tracenoop "go.opentelemetry.io/otel/trace/noop"
 	"gorm.io/gorm"
 
+	"github.com/abdullahPrasetio/relay-api/pkg/journal"
 	applogger "github.com/abdullahPrasetio/relay-api/pkg/logger"
 )
 
@@ -92,7 +93,7 @@ func (p *otelProvider) HTTPMiddleware() fiber.Handler {
 		carrier := &fiberHeaderCarrier{c: c}
 		ctx := otel.GetTextMapPropagator().Extract(context.Background(), carrier)
 
-		route := c.Path()
+		route := journal.RedactPath(c.Path())
 		ctx, span := p.tracer.Start(ctx, c.Method()+" "+route,
 			trace.WithSpanKind(trace.SpanKindServer),
 		)
