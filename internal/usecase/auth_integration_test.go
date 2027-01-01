@@ -216,11 +216,13 @@ func TestAuthFlowIntegration(t *testing.T) {
 	assert.NotContains(t, string(stored.ReplacementCT), rotated.RefreshToken,
 		"replacement pair must be encrypted at rest")
 
-	// old token inside grace returns the exact same pair
+	// old token inside grace returns the same refresh token and a new access token
 	clock.Advance(30 * time.Second)
 	replayed, err := authUC.Refresh(ctx, &RefreshRequest{RefreshToken: login.RefreshToken})
 	require.NoError(t, err)
-	assert.Equal(t, rotated.AccessToken, replayed.AccessToken)
+	assert.NotEqual(t, rotated.AccessToken, replayed.AccessToken)
+	_, err = auth.Verify(replayed.AccessToken, jwtCfg)
+	require.NoError(t, err)
 	assert.Equal(t, rotated.RefreshToken, replayed.RefreshToken)
 
 	// reuse after grace: 401 + whole session revoked

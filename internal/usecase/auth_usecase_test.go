@@ -343,13 +343,13 @@ func TestRefreshRotationAndGraceReplay(t *testing.T) {
 	assert.NotEqual(t, first.RefreshToken, rotated.RefreshToken)
 	assert.NotEmpty(t, rotated.AccessToken)
 
-	// Replaying the old token inside the grace window must return the exact
-	// same pair, not a second rotation.
+	// Replaying the old token inside the grace window must return the same
+	// refresh token, not a second rotation, with an access token of its own.
 	clock.Advance(30 * time.Second)
 	replayed, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
 	require.NoError(t, err)
 	assert.Equal(t, rotated.RefreshToken, replayed.RefreshToken)
-	assert.Equal(t, rotated.AccessToken, replayed.AccessToken)
+	assert.NotEqual(t, rotated.AccessToken, replayed.AccessToken)
 
 	// The replacement token itself is still a valid current token.
 	clock.Advance(1 * time.Second)
@@ -382,6 +382,29 @@ func TestGraceReplayReplacesExpiredAccessToken(t *testing.T) {
 	for id := range sessions.byID {
 		assert.Equal(t, id.String(), claims.SessionID, "the replacement must stay revocable")
 	}
+}
+
+// Clients schedule their next refresh a full lifetime after the response
+// arrives, so a replayed token that is already part-way through its life leaves
+// them holding an expired one.
+func TestGraceReplayIssuesFullLifetimeAccessToken(t *testing.T) {
+	uc, _, _, _, _ := newAuthHarness(t)
+	first := login(t, uc, "device")
+
+	// The lost response carried a token that is still valid but nearly spent.
+	uc.jwtCfg.Expiry = time.Minute
+	lost, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	_, err = auth.Verify(lost.AccessToken, uc.jwtCfg)
+	require.NoError(t, err)
+	uc.jwtCfg.Expiry = 15 * time.Minute
+
+	replayed, err := uc.Refresh(context.Background(), &RefreshRequest{RefreshToken: first.RefreshToken})
+	require.NoError(t, err)
+	assert.Equal(t, lost.RefreshToken, replayed.RefreshToken, "a replay must not rotate again")
+	claims, err := auth.Verify(replayed.AccessToken, uc.jwtCfg)
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now().Add(15*time.Minute), claims.ExpiresAt.Time, 5*time.Second)
 }
 
 func TestDefaultGraceSurvivesALongOutage(t *testing.T) {

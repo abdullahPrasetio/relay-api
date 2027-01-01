@@ -60,7 +60,7 @@ type HealthConfig struct {
 //   - RefreshTTL  idle lifetime of a refresh token, slid on every rotation
 //     (JWT_REFRESH_TTL, default 720h = 30 days)
 //   - RefreshGrace window in which the previous refresh token still returns
-//     the pair produced by the rotation (JWT_REFRESH_GRACE, default 10m)
+//     the current one, with a new access token (JWT_REFRESH_GRACE, default 10m)
 //
 // The legacy Expiry field is kept for other services that only mint access
 // tokens; the auth usecase uses AccessTTL.

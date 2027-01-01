@@ -12,7 +12,7 @@ import (
 //
 // During the rotation grace window the previous token hash lives in PrevHash
 // and the replacement token pair is kept AES-GCM-encrypted in ReplacementCT so
-// a retried refresh returns exactly the pair the first call produced.
+// a retried refresh returns the refresh token the first call produced.
 type Session struct {
 	ID            uuid.UUID  `gorm:"type:uuid;primaryKey;not null" json:"id"`
 	UserID        uuid.UUID  `gorm:"type:uuid;not null;index"     json:"user_id"`

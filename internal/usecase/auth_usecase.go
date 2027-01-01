@@ -105,8 +105,9 @@ var (
 )
 
 // tokenEnvelope is encrypted with AES-GCM before it touches Postgres. It holds
-// the exact pair produced by the rotation so a grace-window retry returns the
-// same response, not just the same refresh token.
+// the pair produced by the rotation so a grace-window retry returns the same
+// refresh token. The access token is no longer replayed; it stays in the
+// envelope because servers from before that change reject one without it.
 type tokenEnvelope struct {
 	AccessToken  string `json:"access_token"`
 	RefreshToken string `json:"refresh_token"`
@@ -321,8 +322,9 @@ func (u *authUseCase) rotate(ctx context.Context, session *entity.Session, token
 	return tokens, nil
 }
 
-// grace returns the pair produced by the last rotation when the presented
-// token is that session's previous token and the grace window is still open.
+// grace returns the refresh token produced by the last rotation, with a new
+// access token, when the presented token is that session's previous token and
+// the grace window is still open.
 // Presenting it after the window, or presenting any older token of the session,
 // is reuse: the whole session is revoked. An older token is reuse even while the
 // window is open, because its replacement has already been used.
@@ -368,13 +370,11 @@ func (u *authUseCase) grace(ctx context.Context, token string, now time.Time) (*
 		return nil, fmt.Errorf("touch session: %w", err)
 	}
 
-	// With JWT_ACCESS_TTL below the grace window the stored access token may have
-	// expired already; replace it so a retry never receives a dead token.
-	access := envelope.AccessToken
-	if _, err := auth.Verify(access, u.jwtCfg); err != nil {
-		if access, err = auth.SignSession(user.ID.String(), session.ID.String(), u.jwtCfg); err != nil {
-			return nil, fmt.Errorf("sign access token: %w", err)
-		}
+	// Clients count a token's lifetime from the moment it arrives, so the stored
+	// access token, already part-way through its life, would expire on them early.
+	access, err := auth.SignSession(user.ID.String(), session.ID.String(), u.jwtCfg)
+	if err != nil {
+		return nil, fmt.Errorf("sign access token: %w", err)
 	}
 
 	return &AuthTokens{
