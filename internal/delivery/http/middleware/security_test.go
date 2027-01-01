@@ -134,3 +134,23 @@ func TestRateLimiterExemptsMockPathsOnly(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 429, res.StatusCode)
 }
+
+func TestRateLimiterCountsSessionRefreshSeparately(t *testing.T) {
+	app := fiber.New()
+	app.Use(RateLimiter(2, testAuth))
+	app.Post("/api/v1/auth/refresh", func(c *fiber.Ctx) error { return c.SendStatus(200) })
+	app.Get("/", func(c *fiber.Ctx) error { return c.SendStatus(200) })
+
+	refresh := func() int {
+		res, err := app.Test(httptest.NewRequest("POST", "/api/v1/auth/refresh", nil))
+		require.NoError(t, err)
+		return res.StatusCode
+	}
+
+	for _, want := range []int{200, 200, 429} {
+		assert.Equal(t, want, status(t, app, ""))
+	}
+	assert.Equal(t, 200, refresh(), "an exhausted anonymous quota must not block refreshes")
+	assert.Equal(t, 200, refresh())
+	assert.Equal(t, 429, refresh(), "refreshes are still limited")
+}
