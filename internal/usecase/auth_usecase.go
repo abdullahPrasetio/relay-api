@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.opentelemetry.io/otel"
@@ -39,12 +40,20 @@ type AuthOptions struct {
 	AccessTTL   time.Duration
 	RefreshTTL  time.Duration
 	GracePeriod time.Duration
+
+	// OpenRegistration lets anyone create an account. When false (the safe zero
+	// value) registration needs a valid workspace invite.
+	OpenRegistration bool
 }
 
 type RegisterRequest struct {
 	Name     string `json:"name"     validate:"required,min=2,max=100"`
 	Email    string `json:"email"    validate:"required,email"`
 	Password string `json:"password" validate:"required,min=8,max=72"`
+
+	// InviteToken is required unless registration is open. It is consumed: the
+	// new account joins the invite's workspace.
+	InviteToken string `json:"inviteToken" validate:"omitempty,max=128"`
 }
 
 type LoginRequest struct {
@@ -89,6 +98,10 @@ var (
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrInvalidRefresh     = errors.New("invalid refresh token")
 	ErrInvalidInput       = errors.New("invalid input")
+	// ErrInviteRequired means registration is closed and no invite was supplied.
+	ErrInviteRequired = errors.New("registration requires an invite")
+	// ErrInviteInvalid means the supplied invite is unknown, expired or used.
+	ErrInviteInvalid = errors.New("invite is invalid, expired or already used")
 )
 
 // tokenEnvelope is encrypted with AES-GCM before it touches Postgres. It holds
@@ -103,6 +116,7 @@ type authUseCase struct {
 	users     domainrepo.UserRepository
 	userUC    UserUseCase
 	sessions  domainrepo.SessionRepository
+	invites   domainrepo.InviteRepository
 	jwtCfg    *auth.Config
 	opts      AuthOptions
 	cipherKey []byte
@@ -114,6 +128,7 @@ func NewAuthUseCase(
 	users domainrepo.UserRepository,
 	userUC UserUseCase,
 	sessions domainrepo.SessionRepository,
+	invites domainrepo.InviteRepository,
 	jwtCfg *auth.Config,
 	opts AuthOptions,
 ) AuthUseCase {
@@ -133,6 +148,7 @@ func NewAuthUseCase(
 		users:     users,
 		userUC:    userUC,
 		sessions:  sessions,
+		invites:   invites,
 		jwtCfg:    jwtCfg,
 		opts:      opts,
 		cipherKey: auth.DeriveKey(jwtCfg.Secret),
@@ -148,20 +164,54 @@ func (u *authUseCase) Register(ctx context.Context, req *RegisterRequest) (*enti
 		return nil, ErrInvalidInput
 	}
 
-	user, err := u.userUC.CreateUser(ctx, &CreateUserRequest{
-		Name:     req.Name,
-		Email:    req.Email,
-		Password: req.Password,
-	})
+	create := &CreateUserRequest{Name: req.Name, Email: req.Email, Password: req.Password}
+	token := strings.TrimSpace(req.InviteToken)
+
+	var user *entity.User
+	var err error
+	switch {
+	case token != "":
+		user, err = u.registerWithInvite(ctx, create, hashInviteToken(token))
+	case u.opts.OpenRegistration:
+		user, err = u.userUC.CreateUser(ctx, create)
+	default:
+		return nil, ErrInviteRequired
+	}
 	if err != nil {
-		if errors.Is(err, ErrEmailConflict) {
-			return nil, ErrEmailConflict
+		if errors.Is(err, ErrEmailConflict) || errors.Is(err, ErrInviteInvalid) {
+			return nil, err
 		}
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
 		return nil, err
 	}
 	return user, nil
+}
+
+// registerWithInvite creates the account and consumes the invite atomically, so
+// one invite never yields more than one account. The invite is checked first:
+// without a valid one a caller can neither probe emails nor burn bcrypt time.
+func (u *authUseCase) registerWithInvite(ctx context.Context, req *CreateUserRequest, tokenHash string) (*entity.User, error) {
+	if _, err := u.invites.GetInviteInfo(ctx, tokenHash); err != nil {
+		return nil, inviteRegistrationError(err)
+	}
+	user, err := newUser(ctx, u.users, req)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.invites.RegisterWithInvite(ctx, tokenHash, user); err != nil {
+		return nil, inviteRegistrationError(err)
+	}
+	return user, nil
+}
+
+func inviteRegistrationError(err error) error {
+	if errors.Is(err, domainrepo.ErrInviteNotFound) ||
+		errors.Is(err, domainrepo.ErrInviteExpired) ||
+		errors.Is(err, domainrepo.ErrInviteUsed) {
+		return ErrInviteInvalid
+	}
+	return err
 }
 
 func (u *authUseCase) Login(ctx context.Context, req *LoginRequest) (*AuthTokens, error) {

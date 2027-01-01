@@ -179,8 +179,9 @@ func TestAuthFlowIntegration(t *testing.T) {
 		Audience: "relay-api",
 		Expiry:   15 * time.Minute,
 	}
-	authUC := NewAuthUseCase(users, userUC, sessions, jwtCfg, AuthOptions{
-		AccessTTL: 15 * time.Minute, RefreshTTL: 30 * 24 * time.Hour, GracePeriod: 120 * time.Second,
+	authUC := NewAuthUseCase(users, userUC, sessions, dbrepo.NewInviteRepository(gdb), jwtCfg, AuthOptions{
+		OpenRegistration: true,
+		AccessTTL:        15 * time.Minute, RefreshTTL: 30 * 24 * time.Hour, GracePeriod: 120 * time.Second,
 	}).(*authUseCase)
 	clock := &testClock{t: time.Now().UTC().Truncate(time.Microsecond)}
 	authUC.now = clock.Now

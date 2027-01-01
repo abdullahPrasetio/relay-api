@@ -36,4 +36,8 @@ type InviteRepository interface {
 	// AcceptInvite consumes the invite, inserts the membership and writes the
 	// audit event in one transaction. It returns the joined workspace.
 	AcceptInvite(ctx context.Context, tokenHash string, userID uuid.UUID) (*entity.Workspace, entity.Role, error)
+
+	// RegisterWithInvite creates user and accepts the invite on their behalf in
+	// one transaction; if the invite cannot be consumed no user is created.
+	RegisterWithInvite(ctx context.Context, tokenHash string, user *entity.User) error
 }

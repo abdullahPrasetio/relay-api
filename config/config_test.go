@@ -26,3 +26,13 @@ func TestRateLimitsRejectNonPositiveValues(t *testing.T) {
 	_, err := load(t)
 	assert.ErrorContains(t, err, "RATE_LIMIT_AUTH_PER_MINUTE")
 }
+
+func TestRegistrationModeDefaultsToInvite(t *testing.T) {
+	cfg, err := load(t)
+	require.NoError(t, err)
+	assert.Equal(t, RegistrationInvite, cfg.App.RegistrationMode)
+
+	t.Setenv("REGISTRATION_MODE", "opne")
+	_, err = load(t)
+	assert.ErrorContains(t, err, "REGISTRATION_MODE")
+}

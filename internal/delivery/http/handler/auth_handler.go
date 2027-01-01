@@ -36,6 +36,8 @@ func (h *AuthHandler) Register(c *fiber.Ctx) error {
 		switch {
 		case errors.Is(err, usecase.ErrEmailConflict):
 			return response.Conflict(c, "email already in use")
+		case errors.Is(err, usecase.ErrInviteRequired), errors.Is(err, usecase.ErrInviteInvalid):
+			return response.Error(c, fiber.StatusForbidden, response.ErrForbidden, err.Error())
 		case errors.Is(err, usecase.ErrInvalidInput):
 			return response.BadRequest(c, "invalid registration data")
 		default:

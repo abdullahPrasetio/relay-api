@@ -87,10 +87,27 @@ func (u *userUseCase) CreateUser(ctx context.Context, req *CreateUserRequest) (*
 	ctx, span := userTracer.Start(ctx, "CreateUser")
 	defer span.End()
 
-	exists, err := u.repo.ExistsByEmail(ctx, req.Email)
+	user, err := newUser(ctx, u.repo, req)
 	if err != nil {
+		if !errors.Is(err, ErrEmailConflict) {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		return nil, err
+	}
+	if err := u.repo.Create(ctx, user); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
+		return nil, fmt.Errorf("create user: %w", err)
+	}
+	return user, nil
+}
+
+// newUser checks that the email is free and hashes the password. The caller
+// persists the returned user.
+func newUser(ctx context.Context, repo domainrepo.UserRepository, req *CreateUserRequest) (*entity.User, error) {
+	exists, err := repo.ExistsByEmail(ctx, req.Email)
+	if err != nil {
 		return nil, fmt.Errorf("check email: %w", err)
 	}
 	if exists {
@@ -99,22 +116,13 @@ func (u *userUseCase) CreateUser(ctx context.Context, req *CreateUserRequest) (*
 
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
 		return nil, fmt.Errorf("hashing password: %w", err)
 	}
-
-	user := &entity.User{
+	return &entity.User{
 		Name:     req.Name,
 		Email:    req.Email,
 		Password: string(hash),
-	}
-	if err := u.repo.Create(ctx, user); err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, err.Error())
-		return nil, fmt.Errorf("create user: %w", err)
-	}
-	return user, nil
+	}, nil
 }
 
 func (u *userUseCase) UpdateUser(ctx context.Context, id string, req *UpdateUserRequest) (*entity.User, error) {

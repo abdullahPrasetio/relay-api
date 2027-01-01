@@ -93,10 +93,13 @@ func main() {
 		log.Warn().Int("bytes", len(authCfg.Secret)).
 			Msg("JWT_SECRET is shorter than 32 bytes: token signing will fail")
 	}
-	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), authCfg, usecase.AuthOptions{
+	inviteRepo := dbrepo.NewInviteRepository(db)
+	authUC := usecase.NewAuthUseCase(userRepo, userUC, dbrepo.NewSessionRepository(db), inviteRepo, authCfg, usecase.AuthOptions{
 		AccessTTL:   accessTTL,
 		RefreshTTL:  durationOr(cfg.JWT.RefreshTTL, usecase.DefaultRefreshTTL),
 		GracePeriod: durationOr(cfg.JWT.RefreshGrace, usecase.DefaultRefreshGrace),
+
+		OpenRegistration: cfg.App.RegistrationMode == config.RegistrationOpen,
 	})
 
 	workspaceRepo := dbrepo.NewWorkspaceRepository(db)
@@ -112,7 +115,7 @@ func main() {
 	presence := realtime.NewPresenceStore(sqlDB)
 
 	workspaceUC := usecase.WithChangeNotifier(usecase.NewWorkspaceUseCase(workspaceRepo), notifier)
-	inviteUC := usecase.NewInviteUseCase(dbrepo.NewInviteRepository(db), workspaceRepo)
+	inviteUC := usecase.NewInviteUseCase(inviteRepo, workspaceRepo)
 
 	monitorRepo := dbrepo.NewMonitorRepository(db)
 	monitorExecutor := monitor.NewExecutor(
