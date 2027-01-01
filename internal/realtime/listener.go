@@ -28,6 +28,10 @@ const (
 	defaultPresenceBuffer = 16
 )
 
+// ResyncSeq is sent instead of a real sequence when signals may have been lost.
+// Real sequences start at 1.
+const ResyncSeq int64 = 0
+
 // ErrListenerClosed is returned when subscribing after Close.
 var ErrListenerClosed = errors.New("realtime: listener is closed")
 
@@ -304,6 +308,7 @@ func (l *Listener) run() {
 	defer l.shutdown()
 
 	backoff := l.minBackoff
+	connected := false
 	for {
 		if l.ctx.Err() != nil {
 			return
@@ -356,6 +361,10 @@ func (l *Listener) run() {
 		l.readyOnce.Do(func() { close(l.ready) })
 		log.Info().Str("component", "realtime.listener").
 			Str("channel", ChannelWorkspaceChanges).Msg("listening for workspace changes")
+		if connected {
+			l.publishResync()
+		}
+		connected = true
 
 		l.consume(notifications)
 
@@ -430,6 +439,24 @@ func (l *Listener) publish(workspaceID string, seq int64) {
 
 	for _, sub := range targets {
 		sub.send(seq)
+	}
+}
+
+// publishResync tells every subscriber to pull. PostgreSQL does not replay
+// notifications sent while the connection was down, and the SSE streams stay
+// open meanwhile, so clients would not notice the gap on their own.
+func (l *Listener) publishResync() {
+	l.mu.RLock()
+	targets := make([]*subscription, 0, len(l.subs))
+	for _, set := range l.subs {
+		for sub := range set {
+			targets = append(targets, sub)
+		}
+	}
+	l.mu.RUnlock()
+
+	for _, sub := range targets {
+		sub.send(ResyncSeq)
 	}
 }
 

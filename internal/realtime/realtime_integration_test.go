@@ -171,8 +171,11 @@ func TestListenerReconnectsAfterConnectionLoss(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, terminated.Valid && terminated.Bool, "listener backend was not found in pg_stat_activity")
 
-	// The listener reconnects with backoff; poll with fresh sequences until one
-	// arrives again (signals sent while disconnected are intentionally lost).
+	// Signals sent while disconnected are lost, so the listener asks subscribers
+	// to pull as soon as it is back, without waiting for another change.
+	require.Equal(t, realtime.ResyncSeq, receive(t, ch, 15*time.Second))
+
+	// Fresh sequences are delivered again.
 	deadline := time.Now().Add(15 * time.Second)
 	var got int64
 	for time.Now().Before(deadline) {
