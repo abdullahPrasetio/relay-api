@@ -30,12 +30,14 @@ const (
 // with their own cursor, which makes dropped connections and dropped
 // notifications harmless.
 type RealtimeHandler struct {
-	workspaces  usecase.WorkspaceUseCase
-	changes     realtime.ChangeSource
-	presence    realtime.PresenceStore
-	heartbeat   time.Duration
-	presenceTTL time.Duration
-	now         func() time.Time
+	workspaces       usecase.WorkspaceUseCase
+	changes          realtime.ChangeSource
+	presence         realtime.PresenceStore
+	presenceSource   realtime.PresenceSource
+	presenceNotifier realtime.PresenceNotifier
+	heartbeat        time.Duration
+	presenceTTL      time.Duration
+	now              func() time.Time
 }
 
 // RealtimeOption customises the realtime handler.
@@ -66,6 +68,21 @@ func WithRealtimeClock(fn func() time.Time) RealtimeOption {
 		if fn != nil {
 			h.now = fn
 		}
+	}
+}
+
+// WithPresenceSource enables forwarding lightweight `event: presence` frames
+// on the SSE change stream.
+func WithPresenceSource(s realtime.PresenceSource) RealtimeOption {
+	return func(h *RealtimeHandler) {
+		h.presenceSource = s
+	}
+}
+
+// WithPresenceNotifier publishes presence updates after PostPresence writes.
+func WithPresenceNotifier(n realtime.PresenceNotifier) RealtimeOption {
+	return func(h *RealtimeHandler) {
+		h.presenceNotifier = n
 	}
 }
 
@@ -156,6 +173,13 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 		return response.InternalError(c)
 	}
 
+	var presenceCh <-chan realtime.PresenceEvent
+	if h.presenceSource != nil {
+		if ch, err := h.presenceSource.ListenPresence(ctx, workspaceID); err == nil {
+			presenceCh = ch
+		}
+	}
+
 	c.Set(fiber.HeaderContentType, "text/event-stream")
 	c.Set(fiber.HeaderCacheControl, "no-cache")
 	c.Set(fiber.HeaderConnection, "keep-alive")
@@ -213,6 +237,21 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 				if err := w.Flush(); err != nil {
 					return
 				}
+			case ev, ok := <-presenceCh:
+				if !ok {
+					presenceCh = nil
+					continue
+				}
+				data, err := json.Marshal(ev)
+				if err != nil {
+					continue
+				}
+				if _, err := fmt.Fprintf(w, "event: presence\ndata: %s\n\n", data); err != nil {
+					return
+				}
+				if err := w.Flush(); err != nil {
+					return
+				}
 			case <-ticker.C:
 				if _, err := w.WriteString(": heartbeat\n\n"); err != nil {
 					return
@@ -261,6 +300,11 @@ func (h *RealtimeHandler) PostPresence(c *fiber.Ctx) error {
 	}
 	if err := h.presence.UpsertPresence(c.UserContext(), record); err != nil {
 		return response.InternalError(c)
+	}
+	if h.presenceNotifier != nil {
+		// Best-effort hint: the row is already persisted, so a failed notify
+		// must not turn a successful presence heartbeat into an error.
+		_ = h.presenceNotifier.NotifyPresence(c.UserContext(), record)
 	}
 	return response.Success(c, "presence recorded", record)
 }

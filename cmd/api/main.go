@@ -133,7 +133,13 @@ func main() {
 	authHandler := handler.NewAuthHandler(authUC, val)
 	workspaceHandler := handler.NewWorkspaceHandler(workspaceUC)
 	inviteHandler := handler.NewInviteHandler(inviteUC)
-	realtimeHandler := handler.NewRealtimeHandler(workspaceUC, listener, presence)
+	realtimeHandler := handler.NewRealtimeHandler(
+		workspaceUC,
+		listener,
+		presence,
+		handler.WithPresenceSource(listener),
+		handler.WithPresenceNotifier(notifier),
+	)
 	monitorHandler := handler.NewMonitorHandler(monitorUC)
 	commentHandler := handler.NewCommentHandler(commentUC)
 	keyHandler := handler.NewKeyHandler(keyUC)

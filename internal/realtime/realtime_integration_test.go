@@ -190,6 +190,45 @@ func TestListenerReconnectsAfterConnectionLoss(t *testing.T) {
 	require.Positive(t, got, "listener did not receive any signal after the connection was terminated")
 }
 
+func TestPresenceNotificationsStayInTheirWorkspace(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	listener, err := realtime.NewListener(ctx, integrationDSN(t),
+		realtime.WithApplicationName(uniqueName("relay-rt-presence")))
+	require.NoError(t, err)
+	defer func() { require.NoError(t, listener.Close()) }()
+
+	readyCtx, readyCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer readyCancel()
+	require.NoError(t, listener.WaitReady(readyCtx))
+
+	ws := uniqueName("ws_rt_presence")
+	mine, err := listener.ListenPresence(ctx, ws)
+	require.NoError(t, err)
+	other, err := listener.ListenPresence(ctx, uniqueName("ws_rt_presence_other"))
+	require.NoError(t, err)
+
+	user, entity := uuid.New(), "req_1"
+	require.NoError(t, realtime.NewNotifier(db).NotifyPresence(ctx, realtime.Presence{
+		WorkspaceID: ws, UserID: user, EntityID: &entity, LastSeen: time.Now(),
+	}))
+
+	select {
+	case ev := <-mine:
+		require.Equal(t, user, ev.UserID)
+		require.Equal(t, entity, *ev.EntityID)
+	case <-time.After(2 * time.Second):
+		t.Fatal("presence event was not delivered")
+	}
+	select {
+	case ev := <-other:
+		t.Fatalf("another workspace received presence %+v", ev)
+	case <-time.After(150 * time.Millisecond):
+	}
+}
+
 func TestPresenceStoreUpsertAndTTL(t *testing.T) {
 	db := openIntegrationDB(t)
 	store := realtime.NewPresenceStore(db)
