@@ -154,8 +154,11 @@ func writeRealtimeError(c *fiber.Ctx, err error) error {
 // plus a `: heartbeat` comment every heartbeat interval. Last-Event-ID is
 // accepted but deliberately advisory: clients resume by pulling the delta log
 // with their own cursor instead of relying on a replay buffer here.
+//
+// Membership is checked again before every event, so a removed member receives
+// nothing after the removal. Without events the next heartbeat ends the stream.
 func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
-	_, workspaceID, err := h.authorize(c)
+	uid, workspaceID, err := h.authorize(c)
 	if err != nil {
 		return writeRealtimeError(c, err)
 	}
@@ -194,6 +197,10 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 		heartbeat = defaultHeartbeatInterval
 	}
 	requestDone := c.Context().Done()
+	membership := func() error {
+		_, err := h.workspaces.GetWorkspace(ctx, uid, workspaceID)
+		return err
+	}
 
 	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
 		defer cancel()
@@ -224,7 +231,9 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 			case <-requestDone:
 				return
 			case seq, ok := <-seqs:
-				if !ok {
+				// A failed lookup also ends the stream: the client reconnects and
+				// pulls, so closing loses nothing.
+				if !ok || membership() != nil {
 					return
 				}
 				data, err := json.Marshal(fiber.Map{"seq": seq})
@@ -242,6 +251,9 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 					presenceCh = nil
 					continue
 				}
+				if membership() != nil {
+					return
+				}
 				data, err := json.Marshal(ev)
 				if err != nil {
 					continue
@@ -253,6 +265,11 @@ func (h *RealtimeHandler) Stream(c *fiber.Ctx) error {
 					return
 				}
 			case <-ticker.C:
+				// A heartbeat carries no data, so a passing database error is not
+				// worth dropping every open stream.
+				if err := membership(); errors.Is(err, usecase.ErrNotFound) || errors.Is(err, usecase.ErrForbidden) {
+					return
+				}
 				if _, err := w.WriteString(": heartbeat\n\n"); err != nil {
 					return
 				}

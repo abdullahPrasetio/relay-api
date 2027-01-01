@@ -24,8 +24,8 @@ type Presence struct {
 type PresenceStore interface {
 	// UpsertPresence records that user touched the workspace at p.LastSeen.
 	UpsertPresence(ctx context.Context, p Presence) error
-	// PresenceSince returns members whose LastSeen is at or after since,
-	// newest first.
+	// PresenceSince returns current members whose LastSeen is at or after since,
+	// newest first. Rows of removed members are left out.
 	PresenceSince(ctx context.Context, workspaceID string, since time.Time) ([]Presence, error)
 }
 
@@ -78,8 +78,11 @@ func (s *postgresPresenceStore) PresenceSince(ctx context.Context, workspaceID s
 
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT workspace_id, user_id, entity_id, last_seen
-		FROM presence
+		FROM presence p
 		WHERE workspace_id = $1 AND last_seen >= $2
+		  AND EXISTS (
+			SELECT 1 FROM workspace_members m
+			WHERE m.workspace_id = p.workspace_id AND m.user_id = p.user_id)
 		ORDER BY last_seen DESC
 		LIMIT 200`,
 		workspaceID, since.UTC(),
