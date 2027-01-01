@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gofiber/fiber/v2"
+	"github.com/gofiber/fiber/v2/utils"
 	"github.com/google/uuid"
 
 	"github.com/abdullahPrasetio/relay-api/internal/domain/entity"
@@ -297,19 +298,22 @@ func (h *MockHandler) Serve(c *fiber.Ctx) error {
 // recordHit appends the hit asynchronously so a slow log insert never delays a
 // mocked response. Only matched hits are stored: the workspace foreign key
 // cannot hold a call to a workspace that does not exist.
+//
+// Strings read from c point into a buffer Fiber reuses for the next request,
+// so everything the goroutine keeps must be copied before the handler returns.
 func (h *MockHandler) recordHit(c *fiber.Ctx, workspaceID, path string, status int, endpointID *uuid.UUID, elapsed time.Duration) {
 	if endpointID == nil {
 		return
 	}
 	hit := &entity.MockRequestLog{
-		WorkspaceID: workspaceID,
+		WorkspaceID: utils.CopyString(workspaceID),
 		EndpointID:  endpointID,
-		Method:      c.Method(),
-		Path:        path,
+		Method:      utils.CopyString(c.Method()),
+		Path:        utils.CopyString(path),
 		Matched:     true,
 		StatusCode:  status,
 		LatencyMS:   int(elapsed.Milliseconds()),
-		RemoteIP:    c.IP(),
+		RemoteIP:    utils.CopyString(c.IP()),
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
