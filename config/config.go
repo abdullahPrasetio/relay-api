@@ -139,7 +139,7 @@ type LogConfig struct {
 	Rotation     string `mapstructure:"rotation"`       // "size" | "daily"
 	MaxAgeDays   int    `mapstructure:"max_age_days"`   // retention for sink files
 	BodyMaxBytes int    `mapstructure:"body_max_bytes"` // per-body cap in access/thirdparty logs
-	HTTPBodies   bool   `mapstructure:"http_bodies"`    // capture request/response bodies in api.log
+	HTTPBodies   bool   `mapstructure:"http_bodies"`    // capture request/response bodies in api.log (default false)
 }
 
 func Load() (*Config, error) {
@@ -250,7 +250,7 @@ func Load() (*Config, error) {
 	v.SetDefault("log.rotation", "size")
 	v.SetDefault("log.max_age_days", 30)
 	v.SetDefault("log.body_max_bytes", 16384)
-	v.SetDefault("log.http_bodies", true)
+	v.SetDefault("log.http_bodies", false)
 	v.SetDefault("jwt.issuer", "service")
 	v.SetDefault("jwt.audience", "api")
 	v.SetDefault("jwt.expiry", "24h")

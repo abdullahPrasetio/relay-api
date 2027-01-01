@@ -1,6 +1,8 @@
 package journal
 
 import (
+	"net/url"
+	"regexp"
 	"strings"
 )
 
@@ -38,6 +40,59 @@ func IsSensitiveHeader(name string) bool {
 	return sensitiveHeaders[strings.ToLower(name)]
 }
 
+var (
+	// secretName matches query parameter names that carry credentials.
+	secretName = regexp.MustCompile(`(?i)password|passwd|secret|token|api[-_.]?key|authorization|credential|signature|^(key|sig|auth|code)$`)
+
+	// secretJSONField matches a JSON string member whose key names a credential.
+	// The closing quote is optional so a value cut by the size cap is masked too.
+	secretJSONField = regexp.MustCompile(`(?i)("[^"]*(?:password|passwd|secret|token|api[-_.]?key|authorization)[^"]*"\s*:\s*)"(?:\\.|[^"\\])*"?`)
+
+	// credentialPath matches routes whose whole body is a credential exchange:
+	// /auth/* (password, access/refresh tokens) and */invites (invite token).
+	credentialPath = regexp.MustCompile(`(?i)/(auth|invites)(/|$)`)
+
+	invitePathToken = regexp.MustCompile(`(?i)(/invites/)[^/]+`)
+	mockPath        = regexp.MustCompile(`(?i)^/mock/`)
+)
+
+// IsCredentialPath reports whether bodies on this path must never be logged,
+// whatever the body-capture setting.
+func IsCredentialPath(path string) bool {
+	return credentialPath.MatchString(path)
+}
+
+// RedactPath masks the invite token, which is a bearer secret in the URL path.
+func RedactPath(path string) string {
+	return invitePathToken.ReplaceAllString(path, "${1}"+redactedMarker)
+}
+
+// RedactQuery masks credential values in a raw query string, keeping parameter
+// names and order. Mock callers choose their own key name, so every value under
+// /mock/ is masked.
+func RedactQuery(path, rawQuery string) string {
+	if rawQuery == "" {
+		return ""
+	}
+	all := mockPath.MatchString(path)
+	params := strings.Split(rawQuery, "&")
+	for i, param := range params {
+		rawName, _, hasValue := strings.Cut(param, "=")
+		if !hasValue {
+			continue
+		}
+		name, err := url.QueryUnescape(rawName)
+		if all || err != nil || secretName.MatchString(name) {
+			params[i] = rawName + "=" + redactedMarker
+		}
+	}
+	return strings.Join(params, "&")
+}
+
+func redactBody(body []byte) string {
+	return secretJSONField.ReplaceAllString(string(body), `${1}"`+redactedMarker+`"`)
+}
+
 // binaryContentTypes are content types whose bodies are never logged verbatim.
 var binaryContentTypes = []string{
 	"application/octet-stream",
@@ -49,8 +104,8 @@ var binaryContentTypes = []string{
 	"application/zip",
 }
 
-// CapBody truncates body to max bytes (appending a marker when truncated) and skips
-// binary content entirely. max <= 0 disables capture and returns "[omitted]".
+// CapBody truncates body to max bytes (appending a marker when truncated), masks
+// credential fields in JSON and skips binary content entirely. max <= 0 disables capture and returns "[omitted]".
 func CapBody(body []byte, contentType string, max int) string {
 	if max <= 0 {
 		return "[omitted]"
@@ -62,7 +117,7 @@ func CapBody(body []byte, contentType string, max int) string {
 		}
 	}
 	if len(body) > max {
-		return string(body[:max]) + "...[truncated]"
+		return redactBody(body[:max]) + "...[truncated]"
 	}
-	return string(body)
+	return redactBody(body)
 }

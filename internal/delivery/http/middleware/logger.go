@@ -6,6 +6,7 @@ import (
 	"github.com/gofiber/fiber/v2"
 	"github.com/google/uuid"
 
+	"github.com/abdullahPrasetio/relay-api/pkg/journal"
 	applogger "github.com/abdullahPrasetio/relay-api/pkg/logger"
 )
 
@@ -33,7 +34,7 @@ func RequestLogger() fiber.Handler {
 		log := applogger.FromContext(c.UserContext())
 		log.Info().
 			Str("method", c.Method()).
-			Str("path", c.Path()).
+			Str("path", journal.RedactPath(c.Path())).
 			Int("status", c.Response().StatusCode()).
 			Dur("latency", latency).
 			Str("ip", c.IP()).

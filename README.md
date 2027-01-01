@@ -55,7 +55,8 @@ See `.env.example` for the common defaults; add `JWT_SECRET` yourself.
 | `JWT_ACCESS_TTL`, `JWT_REFRESH_TTL`, `JWT_REFRESH_GRACE` | no | Defaults `15m`, `720h`, `120s` |
 | `REDIS_URL` | optional | Parsed by config; no Redis-backed feature is wired yet |
 | `OBSERVABILITY_PROVIDER` | optional | `none` (default in `.env.example`), `otel`, `elastic_apm` |
-| `LOG_LEVEL`, `LOG_DIR`, `LOG_HTTP_BODIES` | no | Structured logging controls |
+| `LOG_LEVEL`, `LOG_DIR` | no | Structured logging controls |
+| `LOG_HTTP_BODIES` | no | Default `false`. `true` writes request/response bodies to `api.log`; `/auth/*` and invite bodies are never logged and credential fields are masked |
 
 `DB_AUTO_MIGRATE` exists for local development only; it is rejected when
 `APP_ENV=production`. Use `cmd/migrate` for every real schema change.

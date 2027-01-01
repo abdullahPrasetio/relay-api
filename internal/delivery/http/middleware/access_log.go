@@ -18,9 +18,12 @@ type AccessLogOptions struct {
 }
 
 // AccessLog starts a request-scoped journal and, after the handler runs, writes one
-// JSON line to api.log containing the FULL request (method, url, query, headers, body)
+// JSON line to api.log containing the request (method, url, query, headers, body)
 // and response (status, headers, body, latency), plus the aggregated thirdparty[] and
 // trace[] arrays collected during the request and the correlating trace_id.
+//
+// Credentials never reach the log: bodies of /auth/* and */invites are omitted even
+// when CaptureBodies is on, and secrets in headers, URL and JSON fields are masked.
 //
 // Place it after the observability middleware (so a trace is active) and after
 // RequestID (so the request id is available).
@@ -40,8 +43,9 @@ func AccessLog(opts AccessLogOptions) fiber.Handler {
 		// Capture the request before the handler consumes it.
 		reqHeaders := map[string]string{}
 		c.Request().Header.VisitAll(func(k, v []byte) { reqHeaders[string(k)] = string(v) })
+		captureBodies := opts.CaptureBodies && !journal.IsCredentialPath(c.Path())
 		reqBody := "[omitted]"
-		if opts.CaptureBodies {
+		if captureBodies {
 			reqBody = journal.CapBody(c.Body(), c.Get("Content-Type"), opts.BodyMaxBytes)
 		}
 
@@ -62,8 +66,16 @@ func AccessLog(opts AccessLogOptions) fiber.Handler {
 			// Reading a streamed body consumes/attaches the writer, which would
 			// break SSE and other streaming responses.
 			respBody = "[stream]"
-		case opts.CaptureBodies:
+		case captureBodies:
 			respBody = journal.CapBody(c.Response().Body(), string(c.Response().Header.ContentType()), opts.BodyMaxBytes)
+		}
+
+		// The url is rebuilt from redacted parts; OriginalURL would leak secrets.
+		path := journal.RedactPath(c.Path())
+		query := journal.RedactQuery(c.Path(), string(c.Request().URI().QueryString()))
+		loggedURL := path
+		if query != "" {
+			loggedURL += "?" + query
 		}
 
 		applogger.API().Info().
@@ -72,9 +84,9 @@ func AccessLog(opts AccessLogOptions) fiber.Handler {
 			Str("client_ip", c.IP()).
 			Dict("request", zerolog.Dict().
 				Str("method", c.Method()).
-				Str("url", c.OriginalURL()).
-				Str("path", c.Path()).
-				Str("query", string(c.Request().URI().QueryString())).
+				Str("url", loggedURL).
+				Str("path", path).
+				Str("query", query).
 				Interface("headers", journal.RedactHeaders(reqHeaders)).
 				Str("body", reqBody),
 			).
