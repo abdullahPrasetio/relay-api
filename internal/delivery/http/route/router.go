@@ -10,7 +10,6 @@ import (
 
 func Setup(
 	app *fiber.App,
-	userHandler *handler.UserHandler,
 	authHandler *handler.AuthHandler,
 	workspaceHandler *handler.WorkspaceHandler,
 	inviteHandler *handler.InviteHandler,
@@ -27,7 +26,6 @@ func Setup(
 	app.Get("/metrics", prodGuard(appEnv), observability.MetricsHandler())
 
 	v1 := app.Group("/api/v1")
-	RegisterUserRoutes(v1, userHandler)
 	RegisterAuthRoutes(v1, authHandler, authCfg)
 	RegisterWorkspaceRoutes(v1, workspaceHandler, authCfg)
 	RegisterInviteRoutes(v1, inviteHandler, workspaceHandler, authCfg)

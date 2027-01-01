@@ -84,10 +84,6 @@ responses carry `authorName` and `mentions: [{userId, name}]`, the mentions
 feed returns `{comments, nextBefore}` newest-first, and the member listing
 includes each member's `name` and `email`.
 
-The original scaffold's generic user CRUD (`GET`/`POST /api/v1/users` and
-`GET`/`PUT`/`DELETE /api/v1/users/:id`) is still mounted publicly; it is not
-part of the Relay client surface.
-
 Workspace IDs are opaque `ws_…` strings. Roles are `owner`, `admin`, `editor`
 and `viewer`; a workspace the caller cannot see is reported as `404`, not
 `403`, so membership does not leak.

@@ -129,7 +129,6 @@ func main() {
 	keyUC := usecase.NewKeyUseCase(dbrepo.NewDeviceKeyRepository(db), workspaceRepo)
 
 	startTime := time.Now()
-	userHandler := handler.NewUserHandler(userUC, val)
 	authHandler := handler.NewAuthHandler(authUC, val)
 	workspaceHandler := handler.NewWorkspaceHandler(workspaceUC)
 	inviteHandler := handler.NewInviteHandler(inviteUC)
@@ -174,7 +173,7 @@ func main() {
 		CaptureBodies: cfg.Log.HTTPBodies,
 	}))
 
-	route.Setup(app, userHandler, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, cfg.App.Env)
+	route.Setup(app, authHandler, workspaceHandler, inviteHandler, realtimeHandler, monitorHandler, commentHandler, keyHandler, healthHandler, authCfg, cfg.App.Env)
 
 	go func() {
 		addr := ":" + cfg.App.Port
